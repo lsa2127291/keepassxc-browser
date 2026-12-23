@@ -220,7 +220,7 @@ kpxcObserverHelper.getInputs = function(target, ignoreVisibility = false) {
     if (kpxc.improvedFieldDetectionEnabledForPage && kpxcSites.isShadowDomQueryAllowed(target?.nodeName)) {
         const inputFieldsFromShadowDOM = kpxcObserverHelper.findInputsFromShadowDOM(target);
         if (inputFieldsFromShadowDOM.length > 0) {
-            logDebug('Input fields from Shadow DOM found:', inputFieldsFromShadowDOM);
+            logDebug('Input fields from Shadow DOM found:', inputFieldsFromShadowDOM.length);
         }
 
         for (const inputField of inputFieldsFromShadowDOM) {
@@ -257,7 +257,7 @@ kpxcObserverHelper.getInputs = function(target, ignoreVisibility = false) {
         inputs.push(field);
     }
 
-    logDebug('Input fields found:', inputs);
+    logDebug('Input fields found:', inputs.length);
     return inputs;
 };
 

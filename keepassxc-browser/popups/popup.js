@@ -12,6 +12,7 @@ HTMLElement.prototype.hide = function() {
 
 function statusResponse(r) {
     $('#initial-state').hide();
+    $('#associated-identifier')?.replaceChildren();
     $('#error-encountered').hide();
     $('#need-reconfigure').hide();
     $('#not-configured').hide();
@@ -50,7 +51,9 @@ function statusResponse(r) {
         $('#error-message').textContent = r.error;
     } else {
         $('#configured-and-associated').show();
-        $('#associated-identifier').textContent = r.identifier;
+        if (!$('#recovery').dataset.revoked) {
+            $('#associated-identifier').textContent = r.identifier;
+        }
         $('#lock-database-button').show();
 
         if (r.usernameFieldDetected) {

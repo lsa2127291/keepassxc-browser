@@ -27,7 +27,7 @@ kpxcFill.fillInFromActiveElement = async function(passOnly = false) {
 
     await kpxc.receiveCredentialsIfNecessary();
     if (kpxc.credentials.length === 0) {
-        logDebug(`Error: Credential list is empty for: ${document.location.origin}`);
+        logDebug('Error: Credential list is empty.');
         showErrorNotification(`${tr('credentialsNoLoginsFound')} ${document.location.origin}`);
         return;
     }
@@ -110,7 +110,7 @@ kpxcFill.fillFromPopup = async function(id, uuid) {
     await sendMessage('page_set_login_id', uuid);
     const selectedCredentials = kpxc.credentials.find(c => c.uuid === uuid);
     if (!selectedCredentials) {
-        logError('Uuid not found: ', uuid);
+        logError('Selected entry not found.');
         return;
     }
 
@@ -146,7 +146,7 @@ kpxcFill.fillTOTPFromUuid = async function(el, uuid) {
 
     const user = kpxc.credentials.find(c => c.uuid === uuid);
     if (!user) {
-        logDebug('Error: No entry found with uuid: ' + uuid);
+        logDebug('Error: Selected entry not found.');
         return;
     }
 
@@ -202,7 +202,7 @@ kpxcFill.fillSegmentedTotp = async function(elem, val, totpInputs) {
 kpxcFill.fillFromUsernameIcon = async function(combination) {
     await kpxc.receiveCredentialsIfNecessary();
     if (kpxc.credentials.length === 0) {
-        logDebug(`Error: Credential list is empty for: ${document.location.origin}`);
+        logDebug('Error: Credential list is empty.');
         showErrorNotification(`${tr('credentialsNoLoginsFound')} ${document.location.origin}`);
         return;
     } else if (kpxc.credentials.length > 1 && kpxc.settings.autoCompleteUsernames) {
@@ -248,7 +248,7 @@ kpxcFill.fillInCredentials = async function (
     // Find the correct credentials
     const selectedCredentials = kpxc.credentials.find(c => c.uuid === uuid);
     if (!selectedCredentials) {
-        logError('Uuid not found: ' + uuid);
+        logError('Selected entry not found.');
         return;
     }
 

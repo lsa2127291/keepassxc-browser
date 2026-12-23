@@ -1,0 +1,57 @@
+name: M3 upstream discovery
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: m3-upstream-discovery
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: >-
+      vars.M3_SYNC_ENABLED == 'true' &&
+      vars.M3_SYNC_REPOSITORY == github.repository &&
+      vars.M3_SYNC_REPOSITORY_ID == github.repository_id &&
+      vars.M3_SYNC_BRANCH == github.event.repository.default_branch &&
+      github.event.repository.fork == true &&
+      github.event.repository.private == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.ref_protected == true &&
+      github.workflow_sha == github.sha &&
+      github.workflow_ref == format('{0}/.github/workflows/m3-sync.yml@{1}', github.repository, github.ref) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /m3/sync.cjs
+            /m3/sync/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the protected fork and discover stable releases
+        env:
+          M3_SYNC_ENABLED: ${{ vars.M3_SYNC_ENABLED }}
+          M3_SYNC_REPOSITORY: ${{ vars.M3_SYNC_REPOSITORY }}
+          M3_SYNC_REPOSITORY_ID: ${{ vars.M3_SYNC_REPOSITORY_ID }}
+          M3_SYNC_BRANCH: ${{ vars.M3_SYNC_BRANCH }}
+          M3_SYNC_SCHEDULE: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
+        run: node m3/sync.cjs

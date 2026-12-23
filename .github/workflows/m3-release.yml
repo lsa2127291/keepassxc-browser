@@ -1,0 +1,70 @@
+name: M3 isolated release rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rehearse:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      vars.M3_RELEASE_ENABLED == 'true' &&
+      vars.M3_RELEASE_REPOSITORY == github.repository &&
+      vars.M3_RELEASE_REPOSITORY_ID == github.repository_id &&
+      github.event.repository.fork == true &&
+      github.event.repository.private == false &&
+      vars.M3_RELEASE_BRANCH == github.event.repository.default_branch &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.ref_protected == true &&
+      github.workflow_ref == format('{0}/.github/workflows/m3-release.yml@{1}', github.repository, github.ref) &&
+      github.workflow_sha == github.sha
+    environment: m3-rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+      - name: Check the reviewed workflow and protected tip before running project code
+        env:
+          M3_RELEASE_WORKFLOW_SHA256: ${{ vars.M3_RELEASE_WORKFLOW_SHA256 }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+          test "$(sha256sum .github/workflows/m3-release.yml | cut -d' ' -f1)" = "$M3_RELEASE_WORKFLOW_SHA256"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate the final CODEOWNERS rules before running project code
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs');
+          const file = '.github/CODEOWNERS';
+          if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) process.exit(1);
+          // Match the sync preflight without importing any code from this checkout.
+          const tail = fs.readFileSync(file, 'utf8').split(/\r?\n/).map(s => s.trim())
+              .filter(s => s && !s.startsWith('#')).slice(-2);
+          if (!['/.github/', '/m3/'].every(path => tail.some(line => {
+              const [pattern, ...owners] = line.split(/\s+/);
+              return pattern === path && owners.length && owners.every(u => /^@[\w-]+(?:\/[\w-]+)?$/.test(u));
+          }))) process.exit(1);
+          NODE
+      - name: Install locked dependencies and run M3 checks on the runner
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run test:m3
+      - name: Run the lab and verify its disposable signature
+        env:
+          M3_RELEASE_WORKFLOW_SHA256: ${{ vars.M3_RELEASE_WORKFLOW_SHA256 }}
+          M3_RELEASE_ENABLED: ${{ vars.M3_RELEASE_ENABLED }}
+          M3_RELEASE_REPOSITORY: ${{ vars.M3_RELEASE_REPOSITORY }}
+          M3_RELEASE_REPOSITORY_ID: ${{ vars.M3_RELEASE_REPOSITORY_ID }}
+          M3_RELEASE_BRANCH: ${{ vars.M3_RELEASE_BRANCH }}
+          M1_HEADLESS: '1'
+        run: node m3/release.cjs "$RUNNER_TEMP/m3-lab"

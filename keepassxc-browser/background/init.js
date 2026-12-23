@@ -10,7 +10,7 @@ const contextMenuItems = [
     { title: tr('contextMenuRequestGlobalAutoType'), action: 'request_autotype' }
 ];
 
-const initListeners = async function() {
+const initListeners = function() {
     /**
      * Detects page redirects and increases the count. Count is reset after a normal navigation event.
      * Form submit is counted as one.
@@ -30,11 +30,19 @@ const initListeners = async function() {
         await credentials.clearRedirectCount(details.tabId);
     });
 
-    // Main event listener
-    browser.runtime.onMessage.addListener(kpxcEvent.onMessage);
 
     // Listen for keyboard shortcuts specified by user
-    browser.commands.onCommand.addListener(async (command) => {
+    browser.commands.onCommand.addListener(async (command, sourceTab) => {
+        if (command === 'save_credentials') {
+            // Chrome supplies the tab in which the shortcut was pressed.
+            // Only the focused leaf document may use its active input.
+            if (sourceTab?.id > 0) {
+                await browser.tabs.sendMessage(sourceTab.id, {
+                    action: command, args: { source: 'shortcut' }
+                }).catch(() => {});
+            }
+            return;
+        }
         if (contextMenuItems.some(e => e.action === command)
             || command === 'redetect_fields'
             || command === 'choose_credential_fields'
@@ -51,6 +59,17 @@ const initListeners = async function() {
 
     browser.contextMenus.onClicked.addListener(async (item, tab) => {
         if (!tab?.id) {
+            return;
+        }
+
+        if (item?.menuItemId === 'save_credentials') {
+            // Never broadcast a context-menu selection to other frames.
+            const frameId = item.frameId ?? (item.frameUrl ? undefined : 0);
+            if (item.editable && Number.isInteger(frameId) && frameId >= 0) {
+                await browser.tabs.sendMessage(tab.id, {
+                    action: 'save_credentials', args: { source: 'contextmenu' }
+                }, { frameId }).catch(() => {});
+            }
             return;
         }
 
@@ -111,15 +130,23 @@ const initContextMenuItems = async function() {
     }
 };
 
+// MV3 dispatches cold-start events before asynchronous initialization finishes.
+browser.runtime.onMessage.addListener(kpxcEvent.onMessage);
+initListeners();
+tabs.initListeners();
+const backgroundReady = (async () => {
+    await keepass.keyRingReady;
+    await keepass.migrateKeyRing();
+    await page.initBrowser();
+    await page.initSettings();
+    await page.initSitePreferences();
+    await tabs.initOpenedTabs();
+})();
+pendingController.start(backgroundReady);
+
 (async () => {
     try {
-        await keepass.migrateKeyRing();
-        await page.initBrowser();
-        await page.initSettings();
-        await page.initSitePreferences();
-        await tabs.initOpenedTabs();
-        await tabs.initListeners();
-        await initListeners();
+        await backgroundReady;
         await initContextMenuItems();
         await httpAuth.init();
         await keepass.reconnect(null, 5000); // 5 second timeout for the first connect

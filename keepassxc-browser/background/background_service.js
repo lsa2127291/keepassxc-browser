@@ -15,6 +15,13 @@ try {
         'tabs.js',
         'credentials.js',
         'page.js',
+        'submissionContext.js',
+        'pendingState.js',
+        'saveDecision.js',
+        'pendingHost.js',
+        'pendingRecovery.js',
+        'pendingSession.js',
+        'pendingController.js',
         'event.js',
         'init.js'
     );

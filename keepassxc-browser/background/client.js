@@ -3,7 +3,8 @@
 const keepassClient = {};
 keepassClient.keySize = 24;
 keepassClient.messageTimeout = 500; // Milliseconds
-keepassClient.nativeHostName = 'org.keepassxc.keepassxc_browser';
+keepassClient.nativeHostName = 'org.keepassxc.registration_m1';
+keepassClient.nativeDenied = false;
 keepassClient.nativePort = null;
 keepassClient.webSocket = null;
 keepassClient.webSocketHeartBeat = -1;
@@ -96,120 +97,127 @@ const kpErrors = {
     }
 };
 
-const messageBuffer = {
-    buffer: [],
+// KeePassXC 2.8.0 error replies carry an action but no nonce. Serialize
+// reads of the same kind on this port (including normal fill requests).
+// Writes never queue here: the caller checks its grant just before posting.
+const messageBuffer = new Map();
+const readQueue = new Map();
+const timedOutReads = new Set();
+keepassClient.needsNewPort = () => timedOutReads.size > 0;
+keepassClient.awaitingUnlock = () => Array.from(messageBuffer.values()).some(message => message.unlocking);
+keepassClient.awaitingLock = () => Array.from(messageBuffer.values()).some(message => message.action === kpActions.LOCK_DATABASE);
+const serialRead = action => [ kpActions.GET_DATABASE_HASH, kpActions.TEST_ASSOCIATE, kpActions.GET_LOGINS ].includes(action);
+const connection = () => page?.settings?.connectionMethod === ConnectionMethod.WEBSOCKET ?
+    keepassClient.webSocket : keepassClient.nativePort;
 
-    addMessage(message) {
-        this.buffer.push(message);
-    },
-
-    // Returns corresponding message from the response. If the response is an error,
-    // return the first matching action from the buffer.
-    getMessage(response) {
-        const isError = Boolean(!response.nonce && response.error && response.errorCode);
-        return this.buffer.find(message => {
-            if (keepassClient.incrementedNonce(message.request.nonce) === response.nonce
-                || (isError && message.request?.action === response?.action)) {
-                // Cancel timeout
-                if (message.enableTimeout) {
-                    message.cancelTimeout();
-                }
-
-                return message;
-            }
-        });
-    },
-
-    removeMessage(message) {
-        const index = this.buffer.indexOf(message);
-        if (index >= 0 && index < this.buffer.length) {
-            this.buffer.splice(index, 1);
-        }
-    },
-};
-
-// Basic class for a message to be sent. The Promise inside the class will be resolved when
-// the response to the message is received.
-class Message {
-    constructor(request, enableTimeout, timeoutValue) {
-        this.enableTimeout = enableTimeout;
-        this.request = request;
-        this.timeout = undefined;
-
-        this.promise = new Promise((resolve, reject) => {
-            this.reject = reject;
-            this.resolve = resolve;
-
-            const messageTimeout = timeoutValue || keepassClient.messageTimeout;
-
-            // Handle timeout
-            if (this.enableTimeout) {
-                this.timeout = setTimeout(() => {
-                    const errorMessage = {
-                        action: request.action,
-                        error: kpErrors.getError(kpErrors.TIMEOUT_OR_NOT_CONNECTED),
-                        errorCode: kpErrors.TIMEOUT_OR_NOT_CONNECTED
-                    };
-
-                    keepass.isKeePassXCAvailable = false;
-                    resolve(errorMessage);
-                }, messageTimeout);
-            }
-        });
-    }
-
-    cancelTimeout() {
-        this.enableTimeout = false;
-        clearTimeout(this.timeout);
-    }
+function unavailable(action) {
+    return {
+        action, error: kpErrors.getError(kpErrors.TIMEOUT_OR_NOT_CONNECTED),
+        errorCode: kpErrors.TIMEOUT_OR_NOT_CONNECTED
+    };
 }
 
-//--------------------------------------------------------------------------
-// Messaging
-//--------------------------------------------------------------------------
-
-keepassClient.sendNativeMessage = async function(request, enableTimeout = false, timeoutValue) {
-    if (page?.settings?.connectionMethod === ConnectionMethod.WEBSOCKET && !keepassClient.webSocket) {
-        logError('No WebSocket defined.');
-        return;
-    } else if (page?.settings?.connectionMethod === ConnectionMethod.NATIVE_MESSAGING && !keepassClient.nativePort) {
-        logError('No native messaging port defined.');
-        return;
+function cancelOutstanding() {
+    for (const message of messageBuffer.values()) {
+        message.finish(unavailable(message.action));
     }
+    readQueue.clear();
+    timedOutReads.clear();
+}
 
-    const message = new Message(request, enableTimeout, timeoutValue);
-    await navigator.locks.request('messageBuffer', async (lock) => {
-        messageBuffer.addMessage(message);
+// Keep only routing data while waiting for a response. Do not retain the
+// request body, post from a Promise reaction, or log late responses.
+keepassClient.postNow = function(request, timeout, valid = () => true) {
+    const port = connection();
+    const { action } = request;
+    const nonce = keepassClient.incrementedNonce(request.nonce);
+    let resolve;
+    const result = new Promise(done => {
+        resolve = done;
     });
+    let timer;
+    const finish = response => {
+        clearTimeout(timer);
+        messageBuffer.delete(nonce);
+        resolve(response);
+    };
 
-    if (page?.settings?.connectionMethod === ConnectionMethod.WEBSOCKET) {
-        keepassClient.webSocket.send(JSON.stringify(request));
-    } else {
-        keepassClient.nativePort.postMessage(request);
+    if (!port || request.clientID !== keepass.clientID || !valid()) {
+        throw new Error('Native request invalidated before dispatch');
     }
-
-    const response = await message.promise;
-
-    // Remove a timeouted message
-    if (response.error && response?.errorCode === kpErrors.TIMEOUT_OR_NOT_CONNECTED) {
-        messageBuffer.removeMessage(message);
+    messageBuffer.set(nonce, { action, finish, unlocking: request.triggerUnlock === 'true' && action === kpActions.GET_DATABASE_HASH });
+    try {
+        if (port === keepassClient.webSocket) {
+            port.send(JSON.stringify(request));
+        } else {
+            port.postMessage(request);
+        }
+    } catch (err) {
+        messageBuffer.delete(nonce);
+        throw err;
     }
-
-    return response;
+    if (timeout && messageBuffer.has(nonce)) {
+        timer = setTimeout(() => {
+            // A delayed untagged error could otherwise resolve the next read.
+            // Require a fresh connection before reusing the affected action.
+            if (serialRead(action)) {
+                timedOutReads.add(action);
+            }
+            if (action !== kpActions.SET_LOGIN) {
+                keepass.isKeePassXCAvailable = false;
+                keepassClient.invalidatePending?.();
+            }
+            finish(unavailable(action));
+        }, timeout);
+    }
+    return result;
 };
 
-keepassClient.handleNativeMessage = async function(response) {
-    // Parse through the message buffer to find the corresponding Promise.
-    await navigator.locks.request('messageBuffer', async (lock) => {
-        const message = messageBuffer.getMessage(response);
-        if (message) {
-            message.resolve(response);
-            messageBuffer.removeMessage(message);
-            return;
-        }
+keepassClient.sendNativeMessage = async function(request, enableTimeout = false, timeoutValue) {
+    const port = connection();
+    const { action } = request;
+    let timeout = enableTimeout ? timeoutValue || keepassClient.messageTimeout : 0;
+    // A user typing a master password is not a failed transport. Bound both
+    // the normal and recovery paths, but allow time for interactive unlock.
+    if (action === kpActions.GET_DATABASE_HASH || action === kpActions.TEST_ASSOCIATE) {
+        timeout = request.triggerUnlock === 'true' ? 120000 : 5000;
+    }
+    if (!port) {
+        return unavailable(action);
+    }
 
-        debugLogMessage('Corresponding request not found in the message buffer for response: ', response);
-    });
+    if (!serialRead(action)) {
+        return keepassClient.postNow(request, timeout);
+    }
+
+    const dispatch = () => {
+        if (port !== connection() || request.clientID !== keepass.clientID || timedOutReads.has(action)) {
+            return unavailable(action);
+        }
+        return keepassClient.postNow(request, timeout);
+    };
+    const previous = readQueue.get(action);
+    const result = previous ? previous.then(dispatch, dispatch) : Promise.resolve(dispatch());
+    readQueue.set(action, result);
+    try {
+        return await result;
+    } finally {
+        if (readQueue.get(action) === result) {
+            readQueue.delete(action);
+        }
+    }
+};
+
+keepassClient.handleNativeMessage = function(response) {
+    if (response.nonce) {
+        messageBuffer.get(response.nonce)?.finish(response);
+    } else if (response.error && response.errorCode) {
+        const matches = Array.from(messageBuffer.values()).filter(message => message.action === response.action);
+        for (const message of matches) {
+            // Never attribute an ambiguous failure to the first writer.
+            message.finish(matches.length === 1 ? response : unavailable(message.action));
+        }
+    }
 };
 
 keepassClient.handleResponse = function(response, incrementedNonce, tab) {
@@ -392,22 +400,36 @@ keepassClient.decrypt = function(input, nonce) {
 //--------------------------------------------------------------------------
 
 keepassClient.connectToNative = function() {
-    if (keepassClient.nativePort) {
-        keepassClient.nativePort.disconnect();
-    }
+    cancelOutstanding();
+    keepassClient.nativePort?.disconnect();
+    keepassClient.nativePort = null;
+    keepassClient.nativeDenied = false;
+    keepassClient.invalidatePending?.();
     keepassClient.nativeConnect();
 };
 
 keepassClient.nativeConnect = function() {
     console.log(`${EXTENSION_NAME}: Connecting to native messaging host ${keepassClient.nativeHostName}`);
-    keepassClient.nativePort = browser.runtime.connectNative(keepassClient.nativeHostName);
-    keepassClient.nativePort.onMessage.addListener(keepassClient.onNativeMessage);
-    keepassClient.nativePort.onDisconnect.addListener(onDisconnected);
+    const port = browser.runtime.connectNative(keepassClient.nativeHostName);
+    keepassClient.nativePort = port;
+    port.onMessage.addListener(response => {
+        if (port === keepassClient.nativePort && port === connection()) {
+            keepassClient.onNativeMessage(response);
+        }
+    });
+    port.onDisconnect.addListener(() => {
+        const detail = browser.runtime.lastError?.message || '';
+        if (port === keepassClient.nativePort) {
+            keepassClient.nativeDenied = /forbidden|denied|not allowed|blocked by policy|禁止|拒绝|不允许/i.test(detail);
+            onDisconnected();
+        }
+    });
     keepass.isConnected = true;
     return keepassClient.nativePort;
 };
 
 function onDisconnected() {
+    cancelOutstanding();
     keepassClient.nativePort = null;
     keepass.isConnected = false;
     keepass.isDatabaseClosed = true;
@@ -415,6 +437,7 @@ function onDisconnected() {
     keepass.associated.value = false;
     keepass.associated.hash = null;
     keepass.databaseHash = '';
+    keepassClient.invalidatePending?.();
 
     page.clearAllLogins();
     keepass.updatePopup('cross');
@@ -425,7 +448,23 @@ function onDisconnected() {
 keepassClient.onNativeMessage = function(response) {
     // Handle database lock/unlock status
     if (response.action === kpActions.DATABASE_LOCKED || response.action === kpActions.DATABASE_UNLOCKED) {
-        keepass.updateDatabase();
+        const port = keepassClient.nativePort;
+        const rotate = port && response.action === kpActions.DATABASE_UNLOCKED &&
+            (keepassClient.needsNewPort() || keepassClient.awaitingUnlock());
+        // A broadcast may precede the original interactive reply, or arrive
+        // after its timeout. Never reuse an ambiguous action on the same port.
+        // Share one refresh with all open panels, never replaying a write.
+        const refresh = Promise.resolve(keepass.reconnecting).then(() => {
+            if (port === keepassClient.nativePort) {
+                return rotate ? keepass.reconnect() : keepass.updateDatabase();
+            }
+        }).catch(() => false).finally(() => {
+            if (keepassClient.refreshingDatabase === refresh) {
+                keepassClient.refreshingDatabase = null;
+            }
+        });
+        keepassClient.refreshingDatabase = refresh;
+        keepassClient.invalidatePending?.();
         return;
     }
 
@@ -467,7 +506,9 @@ keepassClient.connectToWebSocket = async function() {
             });
 
             keepassClient.webSocket.addEventListener('message', (event) => {
-                keepassClient.onNativeMessage(JSON.parse(event?.data));
+                if (event.target === connection()) {
+                    keepassClient.onNativeMessage(JSON.parse(event?.data));
+                }
             });
 
             keepassClient.webSocket.addEventListener('open', (event) => {

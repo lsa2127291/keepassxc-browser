@@ -48,7 +48,7 @@ const kpActions = {
     PASSKEYS_GET: 'passkeys-get'
 };
 
-browser.storage.local.get({ 'latestKeePassXC': { 'version': '', 'lastChecked': null }, 'keyRing': {} }).then((item) => {
+keepass.keyRingReady = browser.storage.local.get({ 'latestKeePassXC': { 'version': '', 'lastChecked': null }, 'keyRing': {} }).then((item) => {
     keepass.latestKeePassXC = item.latestKeePassXC;
     keepass.keyRing = item.keyRing;
 });
@@ -115,8 +115,8 @@ keepass.updateCredentials = async function(tab, args = []) {
         } else {
             return CreationError.GENERAL;
         }
-    } catch (err) {
-        logError(`updateCredentials failed: ${err}`);
+    } catch (_error) {
+        logError('updateCredentials failed');
         return [];
     }
 };
@@ -166,14 +166,14 @@ keepass.retrieveCredentials = async function(tab, args = []) {
                 browserAction.showDefault(tab);
             }
 
-            logDebug(`Found ${entries.length} entries for url ${url}`);
+            logDebug(`Found ${entries.length} entries`);
             return entries;
         }
 
         browserAction.showDefault(tab);
         return [];
-    } catch (err) {
-        logError(`retrieveCredentials failed: ${err}`);
+    } catch (_error) {
+        logError('retrieveCredentials failed');
         return [];
     }
 };
@@ -304,8 +304,8 @@ keepass.testAssociation = async function(tab, args = []) {
 
         const response = await keepassClient.sendMessage(kpAction, tab, messageData, nonce, enableTimeout);
         if (!response) {
-            const hash = response.hash || 0;
-            keepass.deleteKey(hash);
+            // A missing or ambiguous reply does not authorize removal of a pairing.
+            keepassClient.invalidatePending?.();
             keepass.isEncryptionKeyUnrecognized = true;
             keepass.handleError(tab, kpErrors.ENCRYPTION_KEY_UNRECOGNIZED);
             keepass.associated.value = false;
@@ -318,23 +318,27 @@ keepass.testAssociation = async function(tab, args = []) {
         }
 
         return keepass.isAssociated();
-    } catch (err) {
-        logError(`testAssociation failed: ${err}`);
+    } catch (_error) {
+        logError('testAssociation failed');
         return false;
     }
 };
 
 keepass.getDatabaseHash = async function(tab, args = []) {
+    const [ enableTimeout = false, triggerUnlock = false ] = args;
+    if (triggerUnlock && page.settings?.connectionMethod === ConnectionMethod.NATIVE_MESSAGING &&
+        (keepassClient.needsNewPort() || !keepass.isConnected || !keepass.isKeePassXCAvailable)) {
+        await keepass.reconnect(tab);
+    }
     if (!keepass.isConnected) {
         keepass.handleError(tab, kpErrors.TIMEOUT_OR_NOT_CONNECTED);
         return '';
     }
 
-    if (!keepass.serverPublicKey) {
-        keepass.changePublicKeys(tab);
+    if (!keepass.serverPublicKey && (keepass.reconnecting || !await keepass.changePublicKeys(tab, true))) {
+        return '';
     }
 
-    const [ enableTimeout = false, triggerUnlock = false ] = args;
     const kpAction = kpActions.GET_DATABASE_HASH;
     const [ nonce, incrementedNonce ] = keepassClient.getNonces();
 
@@ -359,6 +363,9 @@ keepass.getDatabaseHash = async function(tab, args = []) {
             triggerUnlock,
         );
         const response = await keepassClient.sendNativeMessage(request, enableTimeout);
+        if (request.clientID !== keepass.clientID) {
+            return '';
+        }
         if (response.message && response.nonce) {
             const res = keepassClient.decrypt(response.message, response.nonce);
             if (!res) {
@@ -374,6 +381,7 @@ keepass.getDatabaseHash = async function(tab, args = []) {
                 keepass.databaseHash = parsed.hash || '';
 
                 if (oldDatabaseHash && oldDatabaseHash !== keepass.databaseHash) {
+                    keepassClient.invalidatePending?.();
                     keepass.associated.value = false;
                     keepass.associated.hash = null;
                 }
@@ -388,6 +396,7 @@ keepass.getDatabaseHash = async function(tab, args = []) {
 
                 return parsed.hash;
             } else if (parsed.errorCode) {
+                keepassClient.invalidatePending?.();
                 keepass.databaseHash = '';
                 keepass.isDatabaseClosed = true;
                 keepass.handleError(tab, kpErrors.DATABASE_NOT_OPENED);
@@ -397,6 +406,9 @@ keepass.getDatabaseHash = async function(tab, args = []) {
             return keepass.databaseHash;
         }
 
+        if (keepass.databaseHash) {
+            keepassClient.invalidatePending?.();
+        }
         keepass.databaseHash = '';
         keepass.isDatabaseClosed = true;
         if ((response.message && response.message === '') || response.errorCode === kpErrors.TIMEOUT_OR_NOT_CONNECTED) {
@@ -407,8 +419,8 @@ keepass.getDatabaseHash = async function(tab, args = []) {
             keepass.handleError(tab, response.errorCode, response.error);
         }
         return keepass.databaseHash;
-    } catch (err) {
-        logError(`getDatabaseHash failed: ${err}`);
+    } catch (_error) {
+        logError('getDatabaseHash failed');
         return keepass.databaseHash;
     }
 };
@@ -446,7 +458,6 @@ keepass.changePublicKeys = async function(tab, enableTimeout = false, connection
         }
 
         keepass.isKeePassXCAvailable = true;
-        console.log(`${EXTENSION_NAME}: Server public key: ${nacl.util.encodeBase64(keepass.serverPublicKey)}`);
         return true;
     } catch (err) {
         logError(`changePublicKeys failed: ${err}`);
@@ -460,6 +471,7 @@ keepass.lockDatabase = async function(tab) {
         return false;
     }
 
+    keepassClient.invalidatePending?.();
     const kpAction = kpActions.LOCK_DATABASE;
     const nonce = keepassClient.getNonce();
 
@@ -726,6 +738,7 @@ keepass.migrateKeyRing = function() {
 };
 
 keepass.saveKey = function(hash, id, key) {
+    keepassClient.invalidatePending?.();
     if (!Object.hasOwn(keepass.keyRing, hash)) {
         keepass.keyRing[hash] = {
             id: id,
@@ -767,6 +780,7 @@ keepass.updateDatabaseHash = function(oldHash, newHash) {
 };
 
 keepass.deleteKey = function(hash) {
+    keepassClient.invalidatePending?.();
     delete keepass.keyRing[hash];
     browser.storage.local.set({ 'keyRing': keepass.keyRing });
 };
@@ -829,6 +843,19 @@ keepass.disableAutomaticReconnect = function() {
 };
 
 keepass.reconnect = async function(tab = null, connectionTimeout = 1500) {
+    if (!keepass.reconnecting) {
+        // Publish the shared promise before the connection change notifies
+        // open popups. A resulting status refresh joins this one attempt.
+        keepass.reconnecting = keepass.keyRingReady.then(() => keepass.startConnection(tab, connectionTimeout)).finally(() => {
+            keepass.reconnecting = null;
+        });
+    }
+    return keepass.reconnecting;
+};
+
+keepass.startConnection = async function(tab, connectionTimeout) {
+    keepass.serverPublicKey = null;
+    keepass.isKeePassXCAvailable = false;
     if (page?.settings?.connectionMethod === ConnectionMethod.WEBSOCKET) {
         await keepassClient.connectToWebSocket();
     } else {
@@ -845,12 +872,12 @@ keepass.reconnect = async function(tab = null, connectionTimeout = 1500) {
         return false;
     }
 
-    const hash = await keepass.getDatabaseHash(tab);
+    const hash = await keepass.getDatabaseHash(tab, [ true ]);
     if (hash !== '') {
         keepass.clearErrorMessage(tab);
     }
 
-    await keepass.testAssociation();
+    await keepass.testAssociation(null, [ true ]);
     await keepass.isConfigured();
     keepass.updateDatabaseHashToContent();
     return true;
@@ -971,7 +998,8 @@ keepass.handleError = function(tab, errorCode, errorMessage = '') {
         errorMessage = kpErrors.getError(errorCode);
     }
 
-    logError(`${errorCode}: ${errorMessage}`);
+    // Native error details can echo a request. Keep diagnostics numeric.
+    logError('KeePassXC error ' + (Number(errorCode) || 0));
     tabs.updateTabValues(tab?.id, { errorMessage: errorMessage });
 };
 

@@ -1,6 +1,6 @@
 {
     "manifest_version": 3,
-    "name": "KeePassXC-Browser",
+    "name": "KeePassXC-Browser · 凭据补存 M2",
     "version": "1.10.5.1",
     "version_name": "1.10.5.1",
     "minimum_chrome_version": "124",
@@ -23,7 +23,7 @@
             "38": "icons/keepassxc_38x38.png",
             "64": "icons/keepassxc_64x64.png"
         },
-        "default_title": "KeePassXC-Browser",
+        "default_title": "KeePassXC-Browser · 凭据补存 M2",
         "default_popup": "popups/popup.html"
     },
     "options_ui": {
@@ -173,7 +173,8 @@
         "tabs",
         "webNavigation",
         "webRequest",
-        "webRequestAuthProvider"
+        "webRequestAuthProvider",
+        "alarms"
     ],
     "optional_permissions": [
         "privacy"
@@ -189,5 +190,7 @@
     "storage": {
         "managed_schema": "managed_storage.json"
     },
-    "default_locale": "en"
+    "default_locale": "en",
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyjYLAIe+jXaF0dAwYiNhNA55hxQxwvd4y26Hos8/vhj4jHTLtN1aw8b9Lbyhdz9xLDaOdYCPJ+YHCnXdkAInVcwM/oHeJKu5XSjYQoisytfSnmU5Q5C4w/gn8pzG0WZ4/fyff2sW7svahOmVi8OoAz2bqNZ9XauV6/ZZzLf5eySxeKCDdkwK/h1xWpl6+to1dpv62H4PDIHJluU/+aAjiDdt3Y+EBe4YvsYDyUwmKeYylqr50Ac7TRUuufMke/WK8MiqJPOLtHJFfifvGxUJO6gHTAT2qzG8AA+3Sq2DeYdrzElfclkTDEPSlg5/syC/9xVJuoIIrA3ajIig+SUWOwIDAQAB",
+    "incognito": "spanning"
 }

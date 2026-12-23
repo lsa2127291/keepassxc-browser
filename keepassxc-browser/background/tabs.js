@@ -74,6 +74,13 @@ tabs.initListeners = async function() {
     browser.tabs.onCreated.addListener(tabs.onCreated);
     browser.tabs.onRemoved.addListener(tabs.onRemoved);
     browser.tabs.onUpdated.addListener(tabs.onUpdated);
+    browser.tabs.onReplaced?.addListener(async (added, removed) => {
+        await tabs.onRemoved(removed);
+        const tab = await browser.tabs.get(added).catch(() => null);
+        if (tab) {
+            await tabs.onCreated(tab);
+        }
+    });
 };
 
 // Initializes tabs that are already opened. Ignores discarded background tabs.
@@ -112,6 +119,8 @@ tabs.onActivated = async function(activeInfo) {
                     await tabs.createTabEntry(info.id);
                 }
                 tabs.switchTab(info);
+            } else {
+                browserAction.refreshTab(info);
             }
             tabs.currentTabId = info.id;
         }
@@ -126,7 +135,7 @@ tabs.onActivated = async function(activeInfo) {
  * @param {object} tab
  */
 tabs.onCreated = async function(tab) {
-    if (tab?.id > 0 && tab?.selected) {
+    if (tab?.id > 0 && (tab.selected || tab.active)) {
         tabs.currentTabId = tab.id;
 
         if (!tabs.getTabFromId(tab.id)) {
@@ -134,6 +143,8 @@ tabs.onCreated = async function(tab) {
         }
 
         tabs.switchTab(tab);
+    } else if (tab?.id > 0) {
+        browserAction.refreshTab(tab);
     }
 };
 
@@ -143,6 +154,7 @@ tabs.onCreated = async function(tab) {
  * @param {object} removeInfo
  */
 tabs.onRemoved = async function(tabId, _removeInfo) {
+    browserAction.forget(tabId);
     if (tabs.currentTabId === tabId) {
         const currentTab = await getCurrentTab();
         tabs.currentTabId = currentTab ? currentTab.id : -1;
@@ -169,6 +181,8 @@ tabs.onUpdated = async function(tabId, changeInfo, tab) {
 
     if (changeInfo.status === 'complete' && tabId) {
         browserAction.showDefault(tab);
+    } else if (changeInfo.url || changeInfo.status === 'loading') {
+        browserAction.refreshTab(tab);
     }
 };
 

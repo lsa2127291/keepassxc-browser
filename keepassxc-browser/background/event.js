@@ -3,7 +3,21 @@
 const kpxcEvent = {};
 
 kpxcEvent.onMessage = async function(request, sender) {
-    if (request.action in kpxcEvent.messageHandlers) {
+    if (typeof request?.action !== 'string' || sender.id !== chrome.runtime.id) {
+        return;
+    }
+    if (request.action.startsWith('pending_')) {
+        return pendingController.message(request, sender);
+    }
+    // The pre-M1 tab handoff and direct writes cannot authorize M1 operations.
+    if (request.action === 'page_get_submitted') {
+        return {};
+    }
+    if (request.action === 'add_credentials' || request.action === 'update_credentials') {
+        return CreationError.GENERAL;
+    }
+    if (Object.hasOwn(kpxcEvent.messageHandlers, request.action)) {
+        await backgroundReady;
         if (!Object.hasOwn(sender, 'tab') || sender?.tab?.id < 1) {
             sender.tab = {};
             sender.tab.id = tabs.currentTabId;
@@ -244,7 +258,6 @@ kpxcEvent.getFeaturesList = async function() {
 
 // All methods named in this object have to be declared BEFORE this!
 kpxcEvent.messageHandlers = {
-    'add_credentials': keepass.addCredentials,
     'associate': keepass.associate,
     'banner_get_position': page.getBannerPosition,
     'banner_set_position': page.setBannerPosition,
@@ -283,12 +296,10 @@ kpxcEvent.messageHandlers = {
     'page_get_login_id': page.getLoginId,
     'page_get_manual_fill': page.getManualFill,
     'page_get_redirect_count': kpxcEvent.pageGetRedirectCount,
-    'page_get_submitted': credentials.getSubmittedCredentials,
     'page_set_allow_iframes': page.setAllowIframes,
     'page_set_autosubmit_performed': page.setAutoSubmitPerformed,
     'page_set_login_id': page.setLoginId,
     'page_set_manual_fill': page.setManualFill,
-    'page_set_submitted': credentials.setSubmittedCredentials,
     'passkeys_get': keepass.passkeysGet,
     'passkeys_register': keepass.passkeysRegister,
     'password_get_filled': kpxcEvent.passwordGetFilled,
@@ -300,7 +311,6 @@ kpxcEvent.messageHandlers = {
     'reset_all_settings': page.resetAllSettings,
     'retrieve_credentials': page.retrieveCredentials,
     'show_default_browseraction': browserAction.showDefault,
-    'update_credentials': keepass.updateCredentials,
     'username_field_detected': kpxcEvent.onUsernameFieldDetected,
     'save_settings': kpxcEvent.onSaveSettings,
     'update_available_keepassxc': kpxcEvent.onUpdateAvailableKeePassXC,

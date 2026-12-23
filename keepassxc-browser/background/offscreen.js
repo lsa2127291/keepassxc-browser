@@ -1,31 +1,34 @@
 'use strict';
 
-async function retrieveColorScheme() {
-    if (typeof window !== 'undefined') {
-        // Firefox does not support the offscreen API but its background script still has a window (so far)
-        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-
-    const offscreenUrl = browser.runtime.getURL('offscreen/offscreen.html');
-    const existingContexts = await browser.runtime.getContexts({
-        contextTypes: [ 'OFFSCREEN_DOCUMENT' ],
-        documentUrls: [ offscreenUrl ],
-    });
-    if (existingContexts.length === 0) {
-        await browser.offscreen.createDocument({
-            url: offscreenUrl,
-            reasons: [ 'MATCH_MEDIA' ],
-            justification: 'Retrieve color scheme',
+let creatingOffscreen;
+async function ensureOffscreen() {
+    if (!creatingOffscreen) {
+        creatingOffscreen = (async () => {
+            const url = chrome.runtime.getURL('offscreen/offscreen.html');
+            const contexts = await chrome.runtime.getContexts({
+                contextTypes: [ 'OFFSCREEN_DOCUMENT' ], documentUrls: [ url ]
+            });
+            if (!contexts.length) {
+                await chrome.offscreen.createDocument({
+                    url, reasons: [ 'MATCH_MEDIA', 'WORKERS' ],
+                    justification: 'Read color scheme and run a handoff worker for credential forms during navigation.'
+                });
+            }
+        })().finally(() => {
+            creatingOffscreen = undefined;
         });
     }
+    return creatingOffscreen;
+}
 
+async function retrieveColorScheme() {
+    if (typeof window !== 'undefined') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    await ensureOffscreen();
     const style = await browser.runtime.sendMessage({
         target: 'offscreen',
         action: 'retrieve_color_scheme',
     });
-    if (!style) {
-        // if messaging fails then use "light" icon
-        return 'light';
-    }
-    return style;
+    return style || 'light';
 }

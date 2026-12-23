@@ -96,7 +96,7 @@ kpxcTOTPIcons.isValid = function(field, forced) {
             || field.placeholder.match(ignoreRegex)
             || field.readOnly
             || field.inputMode === 'email') {
-            logDebug('Error: TOTP field found but it is not valid:', field);
+            logDebug('Error: TOTP field found but it is not valid.');
             return false;
         }
     }

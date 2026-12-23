@@ -6,6 +6,9 @@
     $('#lock-database-button').show();
 
     const basicAuthLogins = await getLoginData(true);
+    if (document.getElementById('recovery').dataset.revoked) {
+        return;
+    }
     const ll = document.getElementById('login-list');
 
     for (const [ i, login ] of basicAuthLogins.loginList.entries()) {

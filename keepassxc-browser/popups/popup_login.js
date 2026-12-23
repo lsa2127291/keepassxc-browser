@@ -11,6 +11,9 @@
     }
 
     const logins = await getLoginData();
+    if (document.getElementById('recovery').dataset.revoked) {
+        return;
+    }
     const ll = document.getElementById('login-list');
 
     for (const [ i, login ] of logins.entries()) {
@@ -57,7 +60,7 @@
             }
         });
 
-        filter.focus();
+        filter.focus({ preventScroll: true });
     }
 
     $('#lock-database-button').addEventListener('click', (e) => {

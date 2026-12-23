@@ -14,9 +14,12 @@
     <script src="popup_functions.js"></script>
     <script defer src="popup_httpauth.js"></script>
     <script defer src="../common/translate.js"></script>
+    <link rel="stylesheet" href="pending.css">
+    <script defer src="pending.js"></script>
   </head>
   <body>
     <div class="container">
+      <section id="recovery" lang="zh-CN" aria-label="待保存凭据" hidden></section>
       <div id="settings" class="settings">
         <div class="function-buttons-area">
           <button id="options-button" class="btn btn-sm btn-success" data-i18n="[title]popupSettingsText">

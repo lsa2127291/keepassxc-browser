@@ -1,0 +1,150 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { ROOT, env, inspect, materialize } = require('./tree.cjs');
+const { check, hash, lintConfig, receipt, suites } = require('./policy.cjs');
+const { contracts, upstream, whole } = require('./results.cjs');
+
+// Fixed commands and test inventories come from the protected checkout, not PR scripts.
+function run(cwd, name, program, args, environment) {
+    const r = spawnSync(program, args, { cwd, env: environment, timeout: 900000,
+        maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] });
+    const ok = r.status === 0 && !r.error && !r.signal;
+    if (!ok && program === 'docker') {
+        console.error(JSON.stringify({ executor: 'linux-docker', name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT' }));
+    }
+    check(ok, name + ' did not finish successfully');
+    return r.stdout;
+}
+
+function isolated(out, src, dest) {
+    check(process.getuid() > 0, 'root runner disallowed');
+    const context = path.join(out, 'tools');
+    const docker = { PATH: env.PATH, HOME: out, DOCKER_CONFIG: path.join(out, 'docker-config') };
+    fs.mkdirSync(context);
+    for (const file of [ 'package.json', 'package-lock.json' ]) {
+        fs.copyFileSync(path.join(ROOT, file), path.join(context, file));
+    }
+    for (const file of [ 'Dockerfile', 'preflight.cjs' ]) fs.copyFileSync(path.join(__dirname, file), path.join(context, file));
+    const image = run(context, 'trusted tool image', 'docker',
+        [ 'build', '-q', '--build-arg', 'GATE_UID=' + process.getuid(), '.' ], docker).trim();
+    check(/^sha256:[a-f0-9]{64}$/.test(image), 'missing tool image');
+    return (name, args) => run(out, name, 'docker', containerArgs(src, dest, image, name, args), docker);
+}
+
+// No checkout, socket, credentials, writable toolchain or Actions command files inside.
+// Each command starts fresh. Only the builder gets a writable, initially empty ZIP directory.
+function containerArgs(src, dest, image, name, args) {
+    const uid = process.getuid();
+    check(uid > 0, 'root runner disallowed');
+    return [
+        'run', '--rm', '--init', '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+        '--user', uid + ':' + process.getgid(), '--memory=6g', '--pids-limit=768', '--shm-size=1g',
+        '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777', '-v', src + ':/src:ro', '-v', dest + ':/out:' + (name === 'build' ? 'rw' : 'ro'),
+        '-e', 'HOME=/tmp/home', '-e', 'CI=1', '-e', 'M1_HEADLESS=1', '-e', 'M1_OUTPUT=/out', image, 'sh', '-ec',
+        'mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" /tmp/run; cp -R /src/. /tmp/run; cd /tmp/run; ln -s /tools/node_modules node_modules; exec node "$@"',
+        'm3', ...args
+    ];
+}
+
+// Only for our own synthetic lab fork, never a pull_request or downloaded source.
+function local(out, src, dest) {
+    const temp = path.join(out, 'tmp');
+    fs.mkdirSync(temp);
+    fs.cpSync(path.join(ROOT, 'node_modules'), path.join(src, 'node_modules'), { recursive: true, verbatimSymlinks: true });
+    const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH ||
+        path.join(os.homedir(), process.platform === 'darwin' ? 'Library/Caches' : '.cache', 'ms-playwright');
+    const clean = { PATH: path.dirname(process.execPath) + ':' + env.PATH + ':/usr/sbin:/sbin', M1_OUTPUT: dest,
+        M1_HEADLESS: '1', HOME: temp, TMPDIR: temp, CI: '1', PLAYWRIGHT_BROWSERS_PATH: browsers };
+    // Firefox's own macOS process sandbox cannot be nested. Its upstream fixtures are file: only.
+    fs.writeFileSync(path.join(src, 'm3-offline.config.ts'),
+        "import config from './playwright.config';\nexport default { ...config, use: { ...config.use, offline: true, " +
+        "launchOptions: { proxy: { server: 'http://127.0.0.1:1' } } } };\n", { flag: 'wx' });
+    const profile = '(version 1)(allow default)(deny network-outbound)' +
+        '(allow network-outbound (remote ip "localhost:*") (remote unix-socket (subpath "/private/tmp"))' +
+        '(remote unix-socket (subpath (param "LAB"))))' +
+        '(deny file-write* (subpath "/Users"))(allow file-write* (subpath (param "LAB")))';
+    return (name, args) => {
+        if (name === 'upstream') return run(src, name, process.execPath, [ ...args, '--config=m3-offline.config.ts' ], clean);
+        return process.platform === 'darwin' ?
+            run(src, name, '/usr/bin/sandbox-exec', [ '-D', 'LAB=' + out, '-p', profile, process.execPath, ...args ], clean) :
+            run(src, name, process.execPath, args, clean);
+    };
+}
+
+function protectedInputs(changes) {
+    // A candidate cannot replace the inventory, runner, its imports, policy or dependency sources.
+    for (const { path: file } of changes) {
+        check(!lintConfig(file) && !/^(?:m[123]\/|tests\/|playwright\.config\.|\.github\/workflows\/m3-gate\.yml|\.gitattributes$)/i.test(file) &&
+            !/(^|\/)(?:node_modules|\.npmrc|tsconfig\.json|\.pnp\.)/i.test(file), 'protected gate input changed');
+    }
+}
+
+function lint(src, merged, execute) {
+    // ESLint 10 otherwise searches from each target file. Pin the reviewed file even after the build.
+    const config = 'eslint.config.mjs';
+    const file = path.join(src, config);
+    const trusted = fs.readFileSync(path.join(ROOT, config));
+    check(merged.get(config)?.data.equals(trusted) && fs.lstatSync(file).isFile() &&
+        fs.readFileSync(file).equals(trusted), 'untrusted lint configuration');
+    const report = JSON.parse(execute('lint', [ 'node_modules/eslint/bin/eslint.js', '--no-config-lookup',
+        '--config', './' + config, '--no-inline-config', '--no-warn-ignored', 'keepassxc-browser/**/*.js', '--format', 'json' ]));
+    const required = new Set([ ...merged.keys() ].filter(p =>
+        p.startsWith('keepassxc-browser/') && p.endsWith('.js') && !p.endsWith('.min.js')));
+    check(Array.isArray(report) && report.length > 0 && report.every(r => r.errorCount === 0 && r.fatalErrorCount === 0 &&
+        required.delete(r.filePath.slice(r.filePath.lastIndexOf('keepassxc-browser/')))) && !required.size, 'incomplete lint');
+}
+
+function useDocker(lab, environment) {
+    return lab !== true || environment.GITHUB_ACTIONS === 'true';
+}
+
+function runCandidate(out, comparison, e, lab, progress = () => {}) {
+    check(process.versions.node.split('.')[0] === '24', 'Node 24 required');
+    protectedInputs(comparison.changes);
+    check(!comparison.sensitive.includes('dependencies'), 'dependency source needs a trusted toolchain refresh');
+    const src = path.join(out, 'input'), dest = path.join(out, 'output');
+    materialize(comparison.merged, src);
+    fs.mkdirSync(dest);
+    const docker = useDocker(lab, process.env);
+    const execute = docker ? isolated(out, src, dest) : local(out, src, dest);
+    const platform = docker ? 'linux' : process.platform;
+    if (docker) {
+        check(execute('preflight', [ '/tools/preflight.cjs' ]).trim() === 'm3-linux-ready', 'container preflight failed');
+        console.error('M3 Linux Docker preflight passed');
+    }
+    const archive = path.join(dest, 'keepassxc-browser_' + e.version + '_chromium.zip');
+    const checks = [];
+    function record(name, [ passed, skipped = 0 ]) {
+        const total = suites[name] - (name === 'm2' && platform === 'linux' ? 1 : 0);
+        check(passed === total && skipped === (name === 'upstream' ? 2 : suites[name] - total), 'incomplete ' + name);
+        checks.push(receipt(e, name, passed, skipped));
+        if (docker && lab) console.error(JSON.stringify({ executor: 'linux-docker', name, passed, skipped }));
+        progress({ name, passed, skipped });
+    }
+    execute('build', [ 'build.js', '--skip-translations' ]);
+    check(fs.readdirSync(dest).length === 1, 'unexpected build outputs');
+    const observed = inspect(archive, comparison, e.version);
+    check(JSON.stringify(observed.sensitive) === JSON.stringify(comparison.sensitive), 're-review unpacked manifest');
+    Object.assign(e, observed);
+    record('build', [ 1 ]);
+    lint(src, comparison.merged, execute);
+    record('lint', [ 1 ]);
+    record('upstream', upstream(JSON.parse(execute('upstream', [ 'node_modules/@playwright/test/cli.js',
+        'test', '--workers=2', '--trace=off', '--retries=0', '--reporter=json' ]))));
+    for (const name of [ 'm1', 'm2' ]) {
+        const paths = [ ...comparison.merged.keys() ].filter(p => p.startsWith(name + '/tests/') && p.endsWith('.test.cjs')).sort();
+        record(name, contracts(name, execute(name, [ '--test', '--test-reporter=tap', ...paths ]), platform));
+    }
+    for (const name of [ 'chrome', 'privacy', 'forms', 'integration' ]) {
+        const script = (name === 'chrome' || name === 'privacy' ? 'm1/' : 'm2/') + name + '.cjs';
+        record(name, whole(name, execute(name, [ script ])));
+    }
+    check(hash(fs.readFileSync(archive)) === e.archiveSha256, 'archive changed during checks');
+    fs.rmSync(src, { recursive: true, force: true });
+    return { archive, checks };
+}
+
+module.exports = { containerArgs, lint, protectedInputs, runCandidate, useDocker };

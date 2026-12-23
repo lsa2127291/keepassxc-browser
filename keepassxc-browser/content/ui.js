@@ -161,14 +161,15 @@ kpxcUI.makeBannerDraggable = function(banner) {
  * Creates a self-disappearing notification banner to DOM
  * @param {string} type     Notification type: (success, info, warning, error)
  * @param {string} message  The message shown
+ * @param {boolean} localFailure  Show a required anonymous failure in the originating frame
  */
-kpxcUI.createNotification = async function(type, message) {
-    if (!kpxc.settings.showNotifications || !type || !message) {
+kpxcUI.createNotification = async function(type, message, localFailure = false) {
+    if ((!localFailure && !kpxc.settings.showNotifications) || !type || !message) {
         return;
     }
 
     // Send the notification to top window from iframe
-    if (window.self !== window.top) {
+    if (!localFailure && window.self !== window.top) {
         await sendMessage('frame_message', [ 'notification_from_frame', type, message ]);
         return;
     }
@@ -196,9 +197,8 @@ kpxcUI.createNotification = async function(type, message) {
         }
     };
 
-    logDebug(message);
 
-    const notification = kpxcUI.createElement('div', 'kpxc-notification kpxc-notification-' + type, {});
+    const notification = kpxcUI.createElement('div', 'kpxc-notification kpxc-notification-' + type, { role: 'alert' });
     type = type.charAt(0).toUpperCase() + type.slice(1) + '!';
 
     const className = getIconClass('kpxc-banner-icon');
@@ -213,10 +213,12 @@ kpxcUI.createNotification = async function(type, message) {
     notification.appendMultiple(icon, label, msg);
 
     const styleSheet = createStylesheet('css/notification.css');
-    notificationWrapper = notificationWrapper || document.createElement('div');
+    notificationWrapper?.remove();
+    notificationWrapper = document.createElement('div');
+    const wrapper = notificationWrapper;
     notificationWrapper.style.all = 'unset';
     notificationWrapper.style.display = 'none';
-    styleSheet.addEventListener('load', () => notificationWrapper.style.display = 'block');
+    styleSheet.addEventListener('load', () => wrapper.style.display = 'block');
     this.shadowRoot = notificationWrapper.attachShadow({ mode: 'closed' });
     if (!this.shadowRoot) {
         return;
@@ -297,8 +299,9 @@ const preventDefaultDragEnd = function(e) {
 };
 
 const logDebug = function(message, extra) {
-    if (kpxc.settings.debugLogging) {
-        debugLogMessage(message, extra);
+    if (kpxc.settings.debugLogging && typeof message === 'string') {
+        // Never pass a live element, credential or collection to DevTools.
+        debugLogMessage(message, Number.isSafeInteger(extra) ? extra : undefined);
     }
 };
 

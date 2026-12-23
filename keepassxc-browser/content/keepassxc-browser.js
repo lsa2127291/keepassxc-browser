@@ -326,12 +326,9 @@ kpxc.initCombinations = async function(inputs = []) {
         const field = c.username || c.password;
         if (field) {
             if (c.form) {
-                // Initialize form-submit for remembering credentials
                 kpxcForm.initForm(c.form, c);
-            } else {
-                // Try to search a submit button
-                kpxcForm.initSubmitButtonFromPage();
             }
+            kpxcForm.prepare(field);
         }
 
         // Don't allow duplicates
@@ -342,15 +339,12 @@ kpxc.initCombinations = async function(inputs = []) {
         }
     }
 
-    // Identify a custom password change form
-    kpxcForm.initCustomForm(combinations);
-
     // Update the fields in Custom Login Fields banner if it's open
     if (kpxcCustomLoginFieldsBanner.created) {
         kpxcCustomLoginFieldsBanner.updateFieldSelections();
     }
 
-    logDebug('Login field combinations identified:', combinations);
+    logDebug('Login field combinations identified:', combinations.length);
     return combinations;
 };
 
@@ -530,121 +524,6 @@ kpxc.prepareCredentials = async function() {
     }
 };
 
-/**
- * Gets the credential list and shows the update banner
- * @param {string} usernameValue    Submitted username
- * @param {string} passwordValue    Submitted password
- * @param {string} urlValue         URL of the page where password change was detected
- * @param {Array} oldCredentials    Credentials saved from the password change page, if available
- * @param {boolean} useBanner       If banner is disabled, save directly
- */
-kpxc.rememberCredentials = async function(usernameValue, passwordValue, urlValue, oldCredentials, useBanner = true) {
-    const credentials = (oldCredentials !== undefined && oldCredentials.length > 0) ? oldCredentials : kpxc.credentials;
-    if (passwordValue === '') {
-        logDebug('Error: Empty password.');
-        return undefined;
-    }
-
-    let usernameExists = false;
-    for (const c of credentials) {
-        if (c.login === usernameValue && c.password === passwordValue) {
-            return false;
-        }
-
-        if (c.login === usernameValue) {
-            usernameExists = true;
-            break;
-        }
-    }
-
-    const showGroupNameInAutocomplete = kpxc.showGroupNameInAutocomplete();
-
-    const credentialsList = [];
-    for (const c of credentials) {
-        credentialsList.push({
-            login: showGroupNameInAutocomplete ? `[${c.group}] ${c.login}` : c.login,
-            name: c.name,
-            uuid: c.uuid
-        });
-    }
-
-    const getUrl = function() {
-        let url = trimURL(kpxc.settings.saveDomainOnlyNewCreds ? document.location.origin : document.location.href);
-        if (url.length < document.location.origin.length) {
-            url = document.location.origin;
-        }
-
-        return url;
-    };
-
-    urlValue = urlValue || getUrl();
-
-    // Set usernameValue to the first one in the list, or the selected entry
-    if (usernameValue === '') {
-        if (credentialsList.length === 1) {
-            usernameValue = credentialsList[0].login;
-        } else if (credentialsList.length > 1) {
-            const uuid = await sendMessage('page_get_login_id');
-            if (uuid) {
-                const credsFromUuid = credentialsList.find(c => c.uuid === uuid);
-                if (credsFromUuid) {
-                    usernameValue = credsFromUuid.login;
-                }
-            }
-        }
-    }
-
-    const saveCredentials = {
-        username: usernameValue,
-        password: passwordValue,
-        url: urlValue,
-        usernameExists: usernameExists,
-        list: credentialsList
-    };
-
-    if (useBanner) {
-        kpxcBanner.create(saveCredentials);
-    } else {
-        kpxcBanner.credentials = saveCredentials;
-        kpxcBanner.saveNewCredentials(saveCredentials);
-    }
-
-    return true;
-};
-
-// Save credentials triggered from the context menu
-kpxc.rememberCredentialsFromContextMenu = async function() {
-    if (kpxc.databaseState === DatabaseState.LOCKED) {
-        kpxcUI.createNotification('error', tr('rememberErrorDatabaseClosed'));
-        return;
-    }
-
-    const el = document.activeElement;
-    if (!matchesWithNodeName(el, 'INPUT')) {
-        return;
-    }
-
-    const combination = await kpxcFields.getCombination(el);
-    if (!combination) {
-        logDebug('Error: No combination found.');
-        return;
-    }
-
-    const usernameValue = combination.username?.value ?? '';
-    const passwordValue = combination.password?.value ?? '';
-
-    const result = await kpxc.rememberCredentials(usernameValue, passwordValue, undefined, undefined,
-        kpxc.settings.showLoginNotifications);
-    if (result === undefined) {
-        kpxcUI.createNotification('error', tr('rememberNoPassword'));
-        return;
-    }
-
-    if (!result) {
-        kpxcUI.createNotification('warning', tr('rememberCredentialsExists'));
-    }
-};
-
 // The basic function for retrieving credentials from KeePassXC.
 // Credential Banner can force the retrieval for reloading new/modified credentials.
 kpxc.retrieveCredentials = async function(force = false) {
@@ -677,13 +556,6 @@ kpxc.retrieveCredentialsCallback = async function(credentials) {
     const stringFieldsFound = credentials.some(e => e.stringFields && e.stringFields.length > 0);
     if (stringFieldsFound) {
         await sendMessage('update_context_menu', credentials);
-    }
-
-    // Retrieve submitted credentials if available
-    const creds = await sendMessage('page_get_submitted');
-    if (creds?.submitted) {
-        await sendMessage('page_clear_submitted');
-        kpxc.rememberCredentials(creds.username, creds.password, creds.url, creds.oldCredentials);
     }
 };
 
@@ -860,6 +732,7 @@ const initContentScript = async function() {
             return;
         }
 
+        await kpxcForm.listenForRegistrations();
         await kpxc.updateDatabaseState();
         await kpxc.initCredentialFields();
 
@@ -867,28 +740,9 @@ const initContentScript = async function() {
             await kpxcObserverHelper.initObserver();
         }
 
-        // Retrieve submitted credentials if available.
-        const [ creds, redirectCount ] = await Promise.all([
-            await sendMessage('page_get_submitted'),
-            await sendMessage('page_get_redirect_count')
-        ]);
-
-        if (creds && creds.submitted) {
-            // If username field is not set, wait for credentials in kpxc.retrieveCredentialsCallback.
-            if (!creds.username) {
-                return;
-            }
-
-            if (redirectCount >= kpxc.settings.redirectAllowance) {
-                await sendMessage('page_clear_submitted');
-            }
-
-            kpxc.rememberCredentials(creds.username, creds.password, creds.url, creds.oldCredentials);
-        }
-
         kpxcIcons.switchIcons();
-    } catch (err) {
-        logError('initContentScript error: ' + err);
+    } catch (_err) {
+        logError('Content script initialization failed.');
     }
 };
 
@@ -901,6 +755,20 @@ if (document.readyState === 'complete' || (document.readyState !== 'loading' && 
 // These are executed in each frame
 browser.runtime.onMessage.addListener(async function(req, sender) {
     if ('action' in req) {
+        if (req.action === 'pending_hide' && sender.id === browser.runtime.id) {
+            kpxcBanner.closeRegistration(req.args?.id);
+            return;
+        }
+
+        // Consume the exact menu selection before any asynchronous site
+        // or database lookup. The worker independently enforces both URLs.
+        if (req.action === 'save_credentials') {
+            if (sender.id === browser.runtime.id && !sender.tab) {
+                kpxcForm.saveSelected(req.args?.source);
+            }
+            return;
+        }
+
         // Don't allow any actions if the site is ignored
         if (await kpxc.siteIgnored()) {
             logDebug('This site is ignored in Site Preferences.');
@@ -969,8 +837,6 @@ browser.runtime.onMessage.addListener(async function(req, sender) {
             );
         } else if (req.action === 'lock_database') {
             await sendMessage('lock_database');
-        } else if (req.action === 'save_credentials') {
-            kpxc.rememberCredentialsFromContextMenu();
         } else if (req.action === 'retrieve_credentials_forced') {
             await kpxc.retrieveCredentials(true);
         } else if (req.action === 'show_password_generator') {
@@ -1013,7 +879,7 @@ const isIframeAllowed = async function() {
         return true;
     }
 
-    logDebug(`Error: Credential request ignored from another domain: ${window.self.location.host}`);
+    logDebug('Error: Credential request ignored from another domain.');
     sendMessage('iframe_detected', true);
     return false;
 };
