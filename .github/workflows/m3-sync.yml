@@ -2,7 +2,7 @@ name: M3 upstream discovery
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -25,7 +25,7 @@ jobs:
       github.workflow_sha == github.sha &&
       github.workflow_ref == format('{0}/.github/workflows/m3-sync.yml@{1}', github.repository, github.ref) &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *'))
+       (github.event_name == 'schedule' && github.event.schedule == '*/5 * * * *'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

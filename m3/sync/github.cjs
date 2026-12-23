@@ -6,8 +6,8 @@ const OFFICIAL = 'keepassxreboot/keepassxc-browser';
 const OFFICIAL_ID = 115543662;
 const STATE = 'm3/sync-state';
 const WORKFLOW = '.github/workflows/m3-sync.yml';
-const WORKFLOW_DIGEST = 'f36c077af8b44224c79d627338246465e16b22247578da4ea3bbc53406f88125';
-const CRON = '17 */6 * * *';
+const WORKFLOW_DIGEST = 'ef137bd3e11b47295ed979c13ca5cd384f2abd69b83da87a0275a3a0c46ea427';
+const CRON = '*/5 * * * *';
 const BASELINE = '5edba08b02333664b4282f2230d01b7a5316f23b';
 
 class SyncError extends Error {

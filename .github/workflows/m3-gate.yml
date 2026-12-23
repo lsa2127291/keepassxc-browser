@@ -2,7 +2,7 @@ name: M3 read-only sync gate
 
 on:
   schedule:
-    - cron: '47 */6 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       pr:
@@ -30,7 +30,7 @@ jobs:
       github.workflow_sha == github.sha &&
       github.workflow_ref == format('{0}/.github/workflows/m3-gate.yml@{1}', github.repository, github.ref) &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'schedule' && github.event.schedule == '47 */6 * * *'))
+       (github.event_name == 'schedule' && github.event.schedule == '*/5 * * * *'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
