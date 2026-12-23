@@ -9,7 +9,7 @@ const { runCandidate } = require('./gate/runner.cjs');
 const { exercise } = require('./gate/upgrade.cjs');
 
 const WORKFLOW = '.github/workflows/m3-gate.yml';
-const SCHEDULE = '*/5 * * * *';
+const SCHEDULE = '47 */6 * * *';
 const stop = 'BLOCKED: production merge and release disabled, M4 device upgrade protection unavailable';
 
 async function rehearse({ out }) {
