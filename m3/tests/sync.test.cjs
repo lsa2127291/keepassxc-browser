@@ -8,6 +8,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const path = require('node:path');
 const { resolvePull, synchronize } = require('../sync.cjs');
+const { github, project } = require('../sync/github.cjs');
 const { compare, validTag } = require('../sync/releases.cjs');
 const history = require('../sync/history.json');
 
@@ -105,7 +106,7 @@ class Fixture {
         const [, , owner, name, ...parts ] = url.pathname.split('/');
         const scope = owner + '/' + name;
         const req = { method: options.method, path: decodeURIComponent('/' + parts.join('/')),
-            scope, query: url.searchParams, body: options.body && JSON.parse(options.body) };
+            scope, search: url.search, query: url.searchParams, body: options.body && JSON.parse(options.body) };
         this.calls.push(req);
         const override = await this.before?.(req);
         if (override) return override;
@@ -142,7 +143,8 @@ class Fixture {
             if (path === '/') return response(this.fork);
             if (path.startsWith('/branches/')) {
                 const name = path.slice(10);
-                return response({ name, protected: true, commit: { sha: name === branch ? this.base : this.stateCommit } });
+                const sha = name === this.fork.default_branch ? this.base : this.stateCommit;
+                return response({ name, protected: true, commit: { sha } });
             }
             if (path.startsWith('/rules/branches/')) {
                 if (path.includes('m3/upstream-')) return page([ { type: 'deletion' }, { type: 'update' } ]);
@@ -157,7 +159,10 @@ class Fixture {
                 return response({ path: file, sha: ledger ? this.blob : hash(text), type: 'file', encoding: 'base64',
                     content: Buffer.from(text).toString('base64') });
             }
-            if (path === '/codeowners/errors') return response({ errors: [] });
+            if (path === '/codeowners/errors') {
+                const fullRef = 'refs/heads/' + this.fork.default_branch;
+                return query.get('ref') === fullRef ? response({ errors: [] }) : missing();
+            }
             if (path === '/actions/workflows/m3-sync.yml') return response(this.workflow);
             if (path.startsWith('/actions/runs/')) return response({ id: Number(path.slice(14)), workflow_id: 42,
                 path: workflow, status: 'in_progress', run_attempt: 1, head_repository: repo, repository: repo,
@@ -837,5 +842,63 @@ test('AC-031 • a same-commit reissue cannot bypass an earlier uncertain or unr
         }
         assert.equal(f.writes('/pulls').length, 0);
         assert.equal(f.writes('/git/refs').length, 0);
+    }
+});
+
+test('AC-032 • CODEOWNERS uses a pinned file but the full encoded branch ref for GitHub diagnostics', async () => {
+    for (const [ name, encoded ] of [ [ 'master', 'refs%2Fheads%2Fmaster' ],
+        [ 'release/stable', 'refs%2Fheads%2Frelease%2Fstable' ] ]) {
+        const f = new Fixture();
+        f.fork.default_branch = name;
+        const api = github(repository, token, f.fetch);
+        for (const old of [ '', '?ref=' + base, '?ref=' + name ]) {
+            await assert.rejects(api.call('/codeowners/errors' + old), error => error.status === 404);
+        }
+        f.calls = [];
+        const target = await project(api);
+        assert.equal(target.base, base);
+        assert.equal(target.branch, name);
+        const owners = f.calls.filter(c => c.path === '/contents/.github/CODEOWNERS');
+        assert.deepEqual(owners.map(c => c.search), [ '?ref=' + base ]);
+        const index = f.calls.findIndex(c => c.path === '/codeowners/errors');
+        assert.deepEqual(f.calls.slice(index - 1, index + 2).map(c => c.path + c.search), [
+            '/branches/' + name, '/codeowners/errors?ref=' + encoded, '/branches/' + name
+        ]);
+        assert.equal(f.writes().length, 0);
+    }
+});
+
+test('AC-032 • CODEOWNERS diagnostics never fall back on 404, errors or an invalid response', async () => {
+    for (const value of [ null, {}, { errors: 'none' }, { errors: [ { kind: 'Invalid owner' } ] } ]) {
+        const f = new Fixture();
+        f.before = c => c.path === '/codeowners/errors' ? (value ? response(value) : missing()) : undefined;
+        await assert.rejects(project(github(repository, token, f.fetch)), error => value ?
+            error.message === 'invalid-codeowners' : error.status === 404 && error.message === 'github-codeowners-failed');
+        assert.equal(f.calls.filter(c => c.path === '/codeowners/errors').length, 1);
+        assert.equal(f.calls.some(c => c.path.startsWith('/actions/')), false);
+        assert.equal(f.writes().length, 0);
+    }
+});
+
+test('AC-032 • CODEOWNERS stops on protected tip drift before or during the branch-based query', async () => {
+    for (const during of [ false, true ]) {
+        for (const revoke of [ false, true ]) {
+            const f = new Fixture();
+            const trigger = during ? '/codeowners/errors' : '/contents/.github/CODEOWNERS';
+            f.after = c => {
+                if (c.path !== trigger) return;
+                if (revoke) {
+                    f.before = req => req.path === '/branches/main' ?
+                        response({ name: branch, protected: false, commit: { sha: base } }) : undefined;
+                } else {
+                    f.base = hash('moved during diagnostics');
+                }
+            };
+            await assert.rejects(project(github(repository, token, f.fetch)),
+                revoke ? /unprotected-branch/ : /default-branch-changed/);
+            assert.equal(f.calls.some(c => c.path === '/codeowners/errors'), during);
+            assert.equal(f.calls.some(c => c.path.startsWith('/actions/')), false);
+            assert.equal(f.writes().length, 0);
+        }
     }
 });
