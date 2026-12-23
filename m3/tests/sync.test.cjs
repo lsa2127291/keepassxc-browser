@@ -45,7 +45,7 @@ function environment(run = 101) {
         GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_SHA: base, GITHUB_WORKFLOW_SHA: base,
         GITHUB_WORKFLOW_REF: repository + '/' + workflow + '@refs/heads/main', GITHUB_EVENT_NAME: 'schedule',
         GITHUB_RUN_ID: String(run), GITHUB_RUN_ATTEMPT: '1', M3_SYNC_ENABLED: 'true', M3_SYNC_REPOSITORY: repository,
-        M3_SYNC_REPOSITORY_ID: '123', M3_SYNC_BRANCH: branch, M3_SYNC_SCHEDULE: '17 */6 * * *', GH_TOKEN: token
+        M3_SYNC_REPOSITORY_ID: '123', M3_SYNC_BRANCH: branch, M3_SYNC_SCHEDULE: '*/5 * * * *', GH_TOKEN: token
     };
 }
 
@@ -492,7 +492,7 @@ test('AC-032 • public fork identity, active schedule, CODEOWNERS, rules and sh
         f => { f.fork.parent = { ...upstream, id: 12 }; }, f => { f.fork.source = { ...upstream, full_name: 'x/y' }; },
         f => { f.fork.default_branch = stateBranch; }, f => { f.source.id++; },
         f => { f.workflow.state = 'disabled_inactivity'; }, f => { f.workflow.path = '.github/workflows/other.yml'; },
-        f => { f.yaml = f.yaml.replace('17 */6', '17 */8'); }, f => { f.owners += '/m3/sync.cjs @someone'; },
+        f => { f.yaml = f.yaml.replace('*/5 * * * *', '*/8 * * * *'); }, f => { f.owners += '/m3/sync.cjs @someone'; },
         f => { f.record.id++; }, f => { f.record.branch = 'other'; }, f => { f.record.pause = {}; },
         f => { f.record.entries = [ { tag: '1.10.5.1', commit: head, status: 'skipped' } ]; },
         f => { f.record.entries = [ { tag: releaseTag, commit: head, status: 'open', number: 1 } ]; }
