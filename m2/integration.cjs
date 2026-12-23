@@ -660,11 +660,13 @@ async function withdrawal(run) {
             host.locked = false;
             await ui.assertRow(item, [ entry.uuid ]);
             await ui.button('放弃');
+            await run.count(0);
         }
         if (cause === 'close') {
             const next = await run.panel();
             await next.assertRow(item, [ entry.uuid ]);
             await next.button('放弃');
+            await run.count(0);
             await next.close();
         } else {
             await ui.close();
