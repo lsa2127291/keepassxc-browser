@@ -42,6 +42,46 @@ async function site() {
     };
 }
 
+// CDP resolves the actual element, including in the banner's closed shadow root.
+// A layout change or replacement only invalidates the measurement, never repeats a click.
+async function stablePoint(cdp, { objectId }) {
+    if (!objectId) return;
+    try {
+        const response = await cdp.send('Runtime.callFunctionOn', {
+            objectId, returnByValue: true, awaitPromise: true, functionDeclaration: (async function() {
+                const root = this.getRootNode();
+                const banner = this.closest('#kpxc-banner-container');
+                const sample = () => {
+                    if (document.hidden || !this.isConnected || this.disabled ||
+                        !this.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+                    if (banner) {
+                        const sheets = Array.from(root.querySelectorAll('link[rel="stylesheet"]'));
+                        if (!document.hasFocus() || sheets.length !== 3 || !sheets.every(s => s.sheet && !s.disabled) ||
+                            banner.getAnimations().some(a => a.pending || a.playState === 'running')) return;
+                    }
+                    const { left, top, width, height } = this.getBoundingClientRect();
+                    const x = left + width / 2, y = top + height / 2;
+                    if (width > 0 && height > 0 && this.contains(root.elementFromPoint(x, y))) {
+                        return { x, y, width, height };
+                    }
+                };
+                if (!this.isConnected || document.hidden) return;
+                if (!banner) this.scrollIntoView({ block: 'center', behavior: 'instant' });
+                await new Promise(requestAnimationFrame);
+                const first = sample();
+                if (!first) return;
+                await new Promise(requestAnimationFrame);
+                const last = sample();
+                if (last && Object.keys(first).every(key => first[key] === last[key])) return { x: last.x, y: last.y };
+            }).toString()
+        });
+        if (response.exceptionDetails) throw Error('Control measurement failed');
+        return response.result.value;
+    } finally {
+        await cdp.send('Runtime.releaseObject', { objectId });
+    }
+}
+
 // A Chrome action popup is a browser-owned target, outside Playwright's
 // page list. Use its CDP session and trusted pointer events, never a tab
 // rendering popup.html or a test-only privileged message.
@@ -91,12 +131,12 @@ class Toolbar {
                 message: JSON.stringify({ id, method, params }) }).catch(err => finish(null, err));
         });
     }
-    async evaluate(fn, arg = null) {
+    async evaluate(fn, arg = null, measure = false) {
         const response = await this.send('Runtime.evaluate', {
-            expression: '(' + fn.toString() + ')(' + JSON.stringify(arg) + ')', returnByValue: true
+            expression: '(' + fn.toString() + ')(' + JSON.stringify(arg) + ')', returnByValue: !measure
         });
         if (response.exceptionDetails) throw Error('Popup DOM evaluation failed');
-        return response.result.value;
+        return measure ? stablePoint(this, response.result) : response.result.value;
     }
     async visible(text) {
         return this.evaluate(label => !document.querySelector('#recovery')?.hidden &&
@@ -122,11 +162,8 @@ class Toolbar {
                 if (matches.length !== 1) return;
                 const el = matches[0].querySelector('input') || matches[0];
                 if (el.disabled) return;
-                el.scrollIntoView({ block: 'center', behavior:'instant' });
-                const r = el.getBoundingClientRect();
-                const point = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-                if (el.contains(document.elementFromPoint(point.x, point.y))) return point;
-            }, { text: label, account });
+                return el;
+            }, { text: label, account }, true);
             return Boolean(point);
         });
         for (const type of [ 'mousePressed', 'mouseReleased' ]) {
@@ -329,14 +366,26 @@ class Lab {
         if (!regular && !incognito) assert.equal(result.total - result.throttle, result.fixed);
         return result;
     }
+    async activePage(page) {
+        await wait(async () => await page.evaluate(() =>
+            document.readyState === 'complete' && !document.hidden && document.hasFocus()) &&
+            this.eval(async url => {
+                await backgroundReady;
+                const front = await chrome.windows.getLastFocused();
+                const [ tab ] = await chrome.tabs.query({ windowId: front.id, active: true });
+                return front.focused && !front.incognito && tab?.status === 'complete' && tab.url === url;
+            }, page.url()));
+    }
     async register({ stay = false, cold = false, signup = { username:randomUUID(),password:randomUUID() } } = {}) {
         const count = this.server.posts;
         await this.home.bringToFront();
+        if (stay) await this.activePage(this.home);
         const opened = this.home.waitForEvent('popup',{ timeout:5000 });
         await this.home.getByRole('button',{ name:'Start' }).click();
         const page = await opened;
         if (stay) await page.goto(this.server.origin + '/stay');
         await page.waitForLoadState('load');
+        if (stay) await this.activePage(page);
         // Use the visible extension affordance for readiness, not a sleep.
         await page.waitForFunction(() => Array.from(document.querySelectorAll('div')).some(el =>
             el.className.includes('kpxc') || el.getAttribute('style')?.includes('all: unset')), null, { timeout:8000 });
@@ -411,4 +460,4 @@ class Lab {
         await this.context?.close();
     }
 }
-module.exports = { Lab, site, wait, Toolbar, root };
+module.exports = { Lab, site, wait, Toolbar, root, stablePoint };

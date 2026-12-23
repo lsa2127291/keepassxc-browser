@@ -56,3 +56,72 @@ test('AC-032 • no raw child output, invented stages, cross-group stages or dup
     assert.deepEqual(JSON.parse(messages[0]), { executor: 'linux-docker', name: 'integration', exit: 1,
         timeout: false, passed: 5, group: 'ordering', stage: 'ordering-release-rejected' });
 });
+
+const { chromeArgs, chromeDiagnostic } = require('../gate/runner.cjs');
+test('AC-032 • bounded Chrome progress, exact stages and the expected synthetic outcome of each round', () => {
+    const stdout = [ 'warm', 'cold' ].flatMap(mode =>
+        [ 5, 10, 15, 20, 25, 30 ].map(n => 'progress ' + mode + ' ' + n)).join('\n');
+    const record = chromeDiagnostic(stdout, "FAIL cold 29 discard banner expire AssertionError [ERR_ASSERTION] [ '.cjs:137' ]");
+    assert.deepEqual(record, { progress: [ 40, 45, 50, 55, 60 ], mode: 'cold', round: 30,
+        outcome: 'discard', stage: 'banner expire', error: 'AssertionError', frames: [] });
+    for (const mode of [ 'warm', 'cold' ]) {
+        for (let i = 0; i < 30; i++) {
+            const outcome = [ 'success', 'drop', 'cancel', 'failed', 'discard' ][i % 5];
+            const summary = chromeDiagnostic('', 'FAIL ' + mode + ' ' + i + ' ' + outcome + ' restore TimeoutError []');
+            assert.equal(summary.round, i + 1);
+            assert.equal(summary.mode, mode);
+            assert.equal(summary.stage, 'restore');
+        }
+    }
+    assert.equal(chromeDiagnostic('', 'FAIL AC-011 private registration Error undefined').stage, 'AC-011 private registration');
+    for (const stage of [ 'cold 30 success restore', 'warm 1 cancel confirm', 'cold 1 drop locked projection',
+        'warm 4 discard banner expire', 'cold 2 cancel private-string', 'AC-018 high occupancy extra' ]) {
+        assert.equal(chromeDiagnostic('', 'FAIL ' + stage + ' Error []').stage, 'unknown');
+    }
+    assert.throws(() => whole('chrome', stdout));
+});
+
+test('AC-032 • Chrome error observer preserves failure and only identifies matching approved source frames', t => {
+    const { spawnSync } = require('node:child_process');
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'm3-frames-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const dir = path.join(tmp, 'm1');
+    fs.mkdirSync(dir);
+    const source = fs.readFileSync(path.join(__dirname, '../../m1/chrome.cjs'), 'utf8');
+    const handler = source.slice(source.lastIndexOf('run().catch(error => {'));
+    fs.writeFileSync(path.join(dir, 'other.cjs'), "module.exports = () => require('node:assert/strict').fail('hidden-sentinel');\n");
+    fs.writeFileSync(path.join(dir, 'browser.cjs'), "\nmodule.exports = () => require('./other.cjs')();\n");
+    fs.writeFileSync(path.join(dir, 'chrome.cjs'), "const stage = 'warm 3 failed confirm';\n\n" +
+        "async function run() { require('./browser.cjs')(); }\n" + handler);
+    const invoke = args => spawnSync(process.execPath, args, { cwd: tmp, env: { HOME: tmp, TMPDIR: tmp }, encoding: 'utf8' });
+    const ordinary = invoke([ 'm1/chrome.cjs' ]);
+    const observed = invoke(chromeArgs());
+    assert.equal(ordinary.status, 1);
+    assert.equal(observed.status, ordinary.status);
+    assert.ok(observed.stderr.startsWith(ordinary.stderr));
+    const result = chromeDiagnostic(observed.stdout, observed.stderr);
+    assert.equal(result.stage, 'confirm');
+    assert.equal(result.error, 'AssertionError');
+    assert.deepEqual(result.frames.slice(0, 2), [ { file: 'm1/browser.cjs', line: 2 }, { file: 'm1/chrome.cjs', line: 3 } ]);
+    assert.doesNotMatch(JSON.stringify(result), /other|hidden-sentinel|m3-frames-/);
+});
+
+test('AC-032 • raw Chrome text, mixed signals, invented progress and unmatched or out-of-range lines stay private', () => {
+    const marker = 'hidden-text';
+    const stdout = 'progress cold 36\nprogress warm 5\nprogress warm 10 ' + marker + '\nprogress warm 5';
+    const header = "FAIL bootstrap Error [ '.cjs:75', '.cjs:469', '.cjs:464' ]";
+    const result = chromeDiagnostic(stdout, header + '\nM3-LOC C75 B464 C469 C12\n' + marker);
+    assert.deepEqual(result, { progress: [ 5 ], stage: 'bootstrap', error: 'Error',
+        frames: [ { file: 'm1/chrome.cjs', line: 75 } ] });
+    for (const extra of [ 'M3-LOC B75\nM3-LOC C75', 'M3-LOC C75 ' + marker, 'M3-LOC X75', 'FAIL bootstrap Error []' ]) {
+        assert.deepEqual(chromeDiagnostic('', header + '\n' + extra).frames, []);
+    }
+    const unknown = chromeDiagnostic(marker, 'FAIL bootstrap SomethingPrivate []');
+    assert.equal(unknown.error, 'unknown');
+    assert.doesNotMatch(JSON.stringify(unknown), /SomethingPrivate|hidden-text/);
+    for (const [ file, code ] of [ [ 'chrome', 'C' ], [ 'browser', 'B' ] ]) {
+        const n = fs.readFileSync(path.join(__dirname, '../../m1', file + '.cjs'), 'utf8').trimEnd().split('\n').length;
+        const input = "FAIL bootstrap Error [ '.cjs:" + n + "', '.cjs:" + (n + 1) + "' ]\nM3-LOC " + code + n + ' ' + code + (n + 1);
+        assert.deepEqual(chromeDiagnostic('', input).frames, [ { file: 'm1/' + file + '.cjs', line: n } ]);
+    }
+});

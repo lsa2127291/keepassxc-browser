@@ -47,13 +47,86 @@ function integrationDiagnostic(stdout, stderr, only) {
     return { passed, group, stage: matches.length === 1 ? matches[0] : 'unknown' };
 }
 
+// Never infer a filename from the existing ".cjs:NN" suffix. Only the optional diagnostic
+// observer can identify a frame. Ignore any frame that is not also in the final failure record.
+function chromeDiagnostic(stdout, stderr) {
+    const progress = [];
+    for (const line of (stdout || '').split(/\r?\n/)) {
+        const marker = /^progress (warm|cold) (5|10|15|20|25|30)$/.exec(line);
+        if (!marker) continue;
+        const n = Number(marker[2]) + (marker[1] === 'cold' ? 30 : 0);
+        if (n > (progress.at(-1) || 0)) progress.push(n);
+    }
+    const detail = { progress: progress.slice(-5), stage: 'unknown', error: 'unknown', frames: [] };
+    const lines = (stderr || '').split(/\r?\n/);
+    const failures = lines.filter(line => line.startsWith('FAIL '));
+    if (failures.length !== 1) return detail;
+    const header = /^FAIL ([A-Za-z0-9 -]{1,80}) ([A-Za-z]{1,32})(?: \[ERR_ASSERTION\])? (?:undefined|\[.*)$/.exec(failures[0]);
+    if (!header) return detail;
+    const errors = 'Error AssertionError TypeError RangeError SyntaxError ReferenceError TimeoutError TargetClosedError ProtocolError AbortError'.split(' ');
+    detail.error = errors.find(name => name === header[2]) || 'unknown';
+    const fixed = [ 'bootstrap', 'AC-011 authorize private mode in the disposable profile', 'AC-011 private registration',
+        'AC-011 two modes plus a worker restart', 'AC-013 normal prompt', 'AC-013 disconnect',
+        'AC-010 quota', 'AC-011 restart', 'AC-018 high occupancy' ];
+    const cycle = /^(warm|cold) ([0-9]|[12][0-9]) ([a-z]+) (.+)$/.exec(header[1]);
+    if (cycle) {
+        const index = Number(cycle[2]);
+        const outcome = [ 'success', 'drop', 'cancel', 'failed', 'discard' ][index % 5];
+        const allowed = [ 'submit', 'restore', 'confirm', 'reconcile', 'sample' ];
+        if (index === 0) allowed.push('locked projection');
+        if (index % 5 === 4) allowed.push('banner ' + [ 'add', 'discard', 'defer', 'close', 'lost', 'expire' ][Math.floor(index / 5)]);
+        const stage = allowed.find(s => s === cycle[4]);
+        if (stage && cycle[3] === outcome) Object.assign(detail, { mode: cycle[1] === 'warm' ? 'warm' : 'cold',
+            round: index + 1, outcome, stage });
+    } else detail.stage = fixed.find(s => s === header[1]) || 'unknown';
+    if (detail.stage === 'unknown') return detail;
+    const at = lines.indexOf(failures[0]);
+    const record = lines.slice(at, at + 13).join('\n').match(/ (\[(?:\s*(?:'\.cjs:\d{1,3}'|undefined),?){0,10}\s*\])(?:\n|$)/);
+    const markers = lines.filter(s => /^M3-LOC (?:[CB][1-9]\d{0,2} ?){1,10}$/.test(s));
+    if (!record || markers.length !== 1) return detail;
+    for (const code of markers[0].slice(7).split(' ')) {
+        const line = Number(code.slice(1)), chrome = code[0] === 'C';
+        if (line > 0 && line <= (chrome ? 468 : 463) && record[1].includes("'.cjs:" + line + "'")) {
+            detail.frames.push({ file: chrome ? 'm1/chrome.cjs' : 'm1/browser.cjs', line });
+        }
+    }
+    return detail;
+}
+
+// Preload only in the isolated Linux Chrome command. Keep the default stack text intact.
+function observeFrames() {
+    const format = Error.prepareStackTrace;
+    const root = process.cwd() + '/m1/';
+    let last = [];
+    Error.prepareStackTrace = function(error, frames) {
+        const value = format.call(this, error, frames);
+        const next = [];
+        for (const frame of frames.slice(0, 10)) {
+            const file = frame.getFileName();
+            const code = file === root + 'chrome.cjs' ? 'C' : file === root + 'browser.cjs' ? 'B' : '';
+            const line = frame.getLineNumber();
+            if (code && Number.isInteger(line) && line > 0 && line <= (code === 'C' ? 468 : 463)) next.push(code + line);
+        }
+        if (next.length) last = next;
+        return value;
+    };
+    process.once('exit', code => {
+        if (code && last.length) process.stderr.write('M3-LOC ' + last.join(' ') + '\n');
+    });
+}
+function chromeArgs() {
+    const preload = Buffer.from('(' + observeFrames.toString() + ')();').toString('base64');
+    return [ '--import', 'data:text/javascript;base64,' + preload, 'm1/chrome.cjs' ];
+}
+
 // Fixed commands and test inventories come from the protected checkout, not PR scripts.
 function run(cwd, name, program, args, environment) {
     const r = spawnSync(program, args, { cwd, env: environment, timeout: 900000,
         maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] });
     const ok = r.status === 0 && !r.error && !r.signal;
     if (!ok && program === 'docker') {
-        const detail = name === 'integration' ? integrationDiagnostic(r.stdout, r.stderr) : {};
+        const detail = name === 'integration' ? integrationDiagnostic(r.stdout, r.stderr) :
+            name === 'chrome' ? chromeDiagnostic(r.stdout, r.stderr) : {};
         console.error(JSON.stringify({ executor: 'linux-docker', name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT', ...detail }));
     }
     check(ok, name + ' did not finish successfully');
@@ -181,11 +254,12 @@ function runCandidate(out, comparison, e, lab, progress = () => {}) {
     }
     for (const name of [ 'chrome', 'privacy', 'forms', 'integration' ]) {
         const script = (name === 'chrome' || name === 'privacy' ? 'm1/' : 'm2/') + name + '.cjs';
-        record(name, whole(name, execute(name, [ script ])));
+        const args = docker && name === 'chrome' ? chromeArgs() : [ script ];
+        record(name, whole(name, execute(name, args)));
     }
     check(hash(fs.readFileSync(archive)) === e.archiveSha256, 'archive changed during checks');
     fs.rmSync(src, { recursive: true, force: true });
     return { archive, checks };
 }
 
-module.exports = { containerArgs, integrationDiagnostic, lint, protectedInputs, runCandidate, useDocker };
+module.exports = { chromeArgs, chromeDiagnostic, containerArgs, integrationDiagnostic, lint, protectedInputs, runCandidate, useDocker };
