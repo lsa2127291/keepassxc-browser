@@ -166,7 +166,7 @@ test('AC-032 • actual schedule, event, repository, protected default and read-
     const yaml = fs.readFileSync(path.join(__dirname, '../../.github/workflows/m3-gate.yml'), 'utf8');
     const config = require('js-yaml').load(yaml);
     assert.deepEqual(Object.keys(config.on), [ 'schedule', 'workflow_dispatch' ]);
-    assert.deepEqual(config.on.schedule, [ { cron: '*/5 * * * *' } ]);
+    assert.deepEqual(config.on.schedule, [ { cron: '47 */6 * * *' } ]);
     assert.deepEqual(Object.keys(config.on.workflow_dispatch.inputs), [ 'pr' ]);
     assert.deepEqual(config.permissions, {});
     assert.deepEqual(Object.keys(config.jobs), [ 'inspect' ]);
@@ -184,7 +184,7 @@ test('AC-032 • actual schedule, event, repository, protected default and read-
         GITHUB_REPOSITORY_ID: '5', M3_SYNC_REPOSITORY: LAB, M3_SYNC_REPOSITORY_ID: '5', M3_SYNC_ENABLED: 'true',
         M3_SYNC_BRANCH: 'master', GITHUB_REF_PROTECTED: 'true', GITHUB_REF: 'refs/heads/master',
         GITHUB_WORKFLOW_REF: LAB + '/' + workflow + '@refs/heads/master', GITHUB_SHA: base, GITHUB_WORKFLOW_SHA: base,
-        GITHUB_EVENT_NAME: 'schedule', M3_GATE_SCHEDULE: '*/5 * * * *', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' };
+        GITHUB_EVENT_NAME: 'schedule', M3_GATE_SCHEDULE: '47 */6 * * *', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' };
     const repo = { id: 5, full_name: LAB, default_branch: 'master', fork: true, private: false };
     const runs = { id: 7, workflow_id: 9, path: workflow, head_repository: repo, repository: repo, head_branch: 'master',
         head_sha: base, status: 'in_progress', run_attempt: 1, event: 'schedule' };

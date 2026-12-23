@@ -15,7 +15,7 @@ const workflow = load(bytes.toString());
 
 test('AC-032 • parse the actual YAML and pin the schedule, opt-in and protected workflow conditions', () => {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), WORKFLOW_DIGEST);
-    assert.deepEqual(workflow.on, { schedule: [ { cron: '*/5 * * * *' } ], workflow_dispatch: null });
+    assert.deepEqual(workflow.on, { schedule: [ { cron: '17 */6 * * *' } ], workflow_dispatch: null });
     assert.deepEqual(workflow.permissions, {});
     assert.deepEqual(workflow.concurrency, { group: 'm3-upstream-discovery', 'cancel-in-progress': false });
     assert.deepEqual(Object.keys(workflow.jobs), [ 'discover' ]);
@@ -32,7 +32,7 @@ test('AC-032 • parse the actual YAML and pin the schedule, opt-in and protecte
         'github.ref_protected == true', 'github.workflow_sha == github.sha',
         "github.workflow_ref == format('{0}/.github/workflows/m3-sync.yml@{1}', github.repository, github.ref)",
         "(github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && " +
-            "github.event.schedule == '*/5 * * * *'))"
+            "github.event.schedule == '17 */6 * * *'))"
     ];
     assert.equal(job.if.replace(/\s+/g, ' '), required.join(' && '));
 });
