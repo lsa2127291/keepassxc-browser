@@ -7,13 +7,54 @@ const { ROOT, env, inspect, materialize } = require('./tree.cjs');
 const { check, hash, lintConfig, receipt, suites } = require('./policy.cjs');
 const { contracts, upstream, whole } = require('./results.cjs');
 
+// Diagnostics only. Group order and counts mirror results.whole; no child-provided string reaches the log.
+const integrationCases = Object.freeze({
+    updates: [ 2, 1, 'two-namesakes target-swapped-before-write disappeared-never-add reselect-delayed-proof exact-uuid-double-click existing-not-prompted' ],
+    correction: [ 1, 2, 'blank-account recheck failure new-consent manual-readback' ],
+    blocked: [ 1, 0, 'access-denied read-only reference database foreign-origin permission-revoked-at-send' ],
+    readback: [ 1, 1, 'send wrong-uuid original-uuid' ],
+    withdrawal: [ 4, 0, 'discard close lock expire' ],
+    ordering: [ 7, 0, 'merge-two-documents first-submit first-record next-submit next-record release-rejected only-first-survives release-accepted confirmed-first add-different-values recover-and-remove-existing drop-only-selected' ],
+    privacy: [ 2, 0, 'regular private isolated-world private-projection relock regular-only reopen' ],
+    quiet: [ 2, 0 ],
+    throttle: [ 6, 0, 'focus initial-ports 299999 300000 300001 manual-unlock' ],
+    manual: [ 0, 1, 'assign-shortcut disabled-banner command add-after-consent' ],
+    waiting: [ 1, 1, 'native-dialog real-timeout' ],
+    recovery: [ 1, 1, 'native-pending disconnected stop-worker unassisted-wakeup worker-replaced attach unknown-view preserved no-replay' ],
+    fallback: [ 1, 0, 'locked inject-rejection real-popup' ]
+});
+function integrationDiagnostic(stdout, stderr, only) {
+    const groups = Object.keys(integrationCases).filter(name => only === undefined || name === only);
+    let passed = 0;
+    for (const line of (stdout || '').split(/\r?\n/)) {
+        if (!line) continue;
+        const group = groups[passed];
+        if (!group) break;
+        let row;
+        try { row = JSON.parse(line); } catch { break; }
+        const [ submissions, writes ] = integrationCases[group];
+        if (row?.stage !== group || row.pass !== true || row.errors !== 0 || row.leaks !== 0 ||
+            row.submissions !== submissions || row.writes !== writes) break;
+        passed++;
+    }
+    const group = groups[passed];
+    if (!group) return { passed, group: 'unknown', stage: 'unknown' };
+    const prefix = group === 'quiet' ? 'privacy' : group;
+    const allowed = [ 'setup', group + '-setup', group + '-cleanup',
+        ...integrationCases[prefix][2].split(' ').map(s => prefix + '-' + s) ];
+    const lines = new Set((stderr || '').split(/\r?\n/));
+    const matches = allowed.filter(stage => lines.has(JSON.stringify({ stage, pass: false })));
+    return { passed, group, stage: matches.length === 1 ? matches[0] : 'unknown' };
+}
+
 // Fixed commands and test inventories come from the protected checkout, not PR scripts.
 function run(cwd, name, program, args, environment) {
     const r = spawnSync(program, args, { cwd, env: environment, timeout: 900000,
         maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] });
     const ok = r.status === 0 && !r.error && !r.signal;
     if (!ok && program === 'docker') {
-        console.error(JSON.stringify({ executor: 'linux-docker', name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT' }));
+        const detail = name === 'integration' ? integrationDiagnostic(r.stdout, r.stderr) : {};
+        console.error(JSON.stringify({ executor: 'linux-docker', name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT', ...detail }));
     }
     check(ok, name + ' did not finish successfully');
     return r.stdout;
@@ -147,4 +188,4 @@ function runCandidate(out, comparison, e, lab, progress = () => {}) {
     return { archive, checks };
 }
 
-module.exports = { containerArgs, lint, protectedInputs, runCandidate, useDocker };
+module.exports = { containerArgs, integrationDiagnostic, lint, protectedInputs, runCandidate, useDocker };
