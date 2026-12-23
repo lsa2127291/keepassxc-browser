@@ -1,6 +1,6 @@
 'use strict';
 
-const { wait } = require('./browser.cjs');
+const { wait, stablePoint } = require('./browser.cjs');
 
 // Inspect only the isolated fixture's loaded extension. The production prompt
 // keeps its closed shadow root. No script invokes its handlers or sets fields.
@@ -32,8 +32,12 @@ async function originalPrompt(lab, page) {
             if (!control || control.attributes.includes('disabled')) return false;
             const { nodeId } = control;
             await cdp.send('DOM.scrollIntoViewIfNeeded', { nodeId });
+            const { object } = await cdp.send('DOM.resolveNode', { nodeId });
+            const stable = await stablePoint(cdp, object);
+            if (!stable) return false;
             const { model: { border } } = await cdp.send('DOM.getBoxModel', { nodeId });
             point = { x: Math.round((border[0] + border[4]) / 2), y: Math.round((border[1] + border[5]) / 2) };
+            if (point.x !== Math.round(stable.x) || point.y !== Math.round(stable.y)) return false;
             const hit = await cdp.send('DOM.getNodeForLocation', point);
             return hit.backendNodeId === control.backendNodeId;
         });

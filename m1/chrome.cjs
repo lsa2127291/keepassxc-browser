@@ -254,9 +254,25 @@ async function promptCycle(lab, host, choice) {
                 await panel.click('确认新增');
                 await panel.has('当前库已查到');
             } else {
-                await panel.click('延长 10 分钟');
+                await panel.click('延长 10 分钟', signup.username);
                 await wait(async() => (await lab.metadata()).expires===initial.expires+600000);
-                await panel.click('放弃');
+                // The worker commits the new revision before the popup receives its fresh grant.
+                await wait(() => panel.evaluate(({ account, deadline }) => {
+                    const rows = document.querySelectorAll('#recovery article');
+                    const row = rows[0];
+                    const buttons = row?.querySelectorAll('footer button');
+                    return rows.length === 1 && row.checkVisibility() &&
+                        row.querySelector('.account')?.textContent === account &&
+                        Number(row.querySelector('time')?.dataset.deadline) === deadline &&
+                        row.querySelector('footer .status')?.innerText === '已延长一次' &&
+                        buttons.length === 1 && buttons[0].textContent === '放弃' &&
+                        !buttons[0].disabled && buttons[0].checkVisibility() &&
+                        !Array.from(row.querySelectorAll('button')).some(b => b.textContent === '延长 10 分钟');
+                }, { account: signup.username, deadline: initial.expires + 600000 }));
+                await panel.click('放弃', signup.username);
+                // Closing the port before the worker verifies its live popup can cancel this discard.
+                await wait(async () => (await lab.metadata()).count === 0 && await panel.evaluate(() =>
+                    document.getElementById('recovery')?.hidden && !document.querySelector('#recovery article')));
             }
         }
         await panel.close();
