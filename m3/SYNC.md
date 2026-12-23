@@ -32,6 +32,8 @@
 
 ## 运行与隔离
 
+**CODEOWNERS 核验。** Contents API 按受保护基底的精确提交读取文件。在本项目公开 Fork 实测，GitHub.com API `2026-03-10` 的 [CODEOWNERS 错误查询](https://docs.github.com/en/rest/repos/repos#list-codeowners-errors) 使用提交号、短分支名或省略 `ref` 时均返回 404，传入完整分支引用 `?ref=refs%2Fheads%2Fmaster` 才能读取诊断。脚本按实际默认分支名编码完整引用，在查询前后复核其保护状态和提交。若出现 `github-codeowners-failed`、诊断异常或基底变化，停止本次检查，不跳过核验。
+
 [同步工作流](../.github/workflows/m3-sync.yml) 每天 UTC 00:17、06:17、12:17、18:17 计划运行，支持从受保护默认分支手动检查。手动检查具有相同的建单能力，不能替代一次真实的计划执行。启动时核验 GitHub.com 上的实际运行 ID、尝试次数、事件、工作流路径与状态、当前默认分支提交和工作流文件 SHA-256。修改 YAML 时须独立审查内容，随后同步更新 [github.cjs](sync/github.cjs) 中的 `WORKFLOW_DIGEST` 并复测。更新正式来源和历史锚点也须通过受保护审查。
 
 工作流顶层权限为空。单一作业只申请 `actions: read`、`contents: write` 和 `pull-requests: write`。后两项用于写状态、创建候选分支及建 PR。GitHub 的这两项权限范围较宽，代码进一步限制写 API 为上述三处。固定完整 SHA 的官方 Actions 只取当前受保护提交中的同步代码和历史数据，关闭凭据持久化、子模块及包管理器缓存。作业不安装项目依赖、不运行上游或 PR 代码。如果官方提交树包含 `.github/workflows/` 下的文件或树返回不完整，停止自动导入并人工复核，以免同仓库分支附带可执行工作流。

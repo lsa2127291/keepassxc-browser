@@ -52,6 +52,9 @@ function github(repository, token, fetchImpl, writable = false) {
                 body: data && JSON.stringify(data)
             });
             if (response.status !== (method === 'POST' ? 201 : 200)) {
+                if (path.startsWith('/codeowners/errors?')) {
+                    throw new SyncError('github-codeowners-failed', response.status);
+                }
                 throw new SyncError('github-' + method.toLowerCase() + '-failed', response.status);
             }
             return { item: await response.json(), more: /rel="next"/.test(response.headers.get('link') || '') };
@@ -138,7 +141,12 @@ async function project(api) {
         const [ pattern, ...users ] = line.split(/\s+/);
         return pattern === path && users.length && users.every(u => /^@[\w-]+(?:\/[\w-]+)?$/.test(u));
     })), 'missing-workflow-owners');
-    const errors = await api.call('/codeowners/errors?ref=' + base);
+    // This endpoint can return 404 for a SHA or short branch on a public fork.
+    // Bind its branch-based diagnostics to the exact CODEOWNERS bytes read above.
+    const sameBase = async () => check(await protectedBranch(api, branch) === base, 'default-branch-changed');
+    await sameBase();
+    const errors = await api.call('/codeowners/errors?ref=' + encodeURIComponent('refs/heads/' + branch));
+    await sameBase();
     check(Array.isArray(errors?.errors) && errors.errors.length === 0, 'invalid-codeowners');
     const workflow = await api.call('/actions/workflows/m3-sync.yml');
     check(workflow?.path === WORKFLOW && workflow.state === 'active' && isId(workflow.id), 'inactive-schedule');
