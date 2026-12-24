@@ -93,3 +93,22 @@
 #recovery .confirmation button { width: 100%; }
 #recovery .clear-mode { border-top: 1px solid var(--line); padding-top: 10px; justify-content: flex-end; }
 #recovery .clear-mode p { width: 100%; margin: 0; font-size: 13px; }
+
+#maintenance {
+    border-top: 1px solid var(--bs-border-color);
+    font-size: 13px;
+    line-height: 1.55;
+    margin: 10px 0 0;
+    padding: 12px 0 4px;
+    overflow-wrap: anywhere;
+}
+#maintenance header { display: flex; justify-content: space-between; align-items: baseline; }
+#maintenance h2 { margin: 0; font-size: 15px; font-weight: 650; }
+#maintenance header span, #maintenance time { color: var(--bs-secondary-color); font-variant-numeric: tabular-nums; }
+#maintenance p { margin: 9px 0 0; }
+#maintenance strong, #maintenance a { margin-inline-end: 6px; }
+#maintenance a { margin-inline-start: 4px; }
+#maintenance :is([data-code=conflict], [data-code=checks], [data-code=sync],
+    [data-code=install], [data-code=recovery]) strong { color: var(--bs-danger-text-emphasis); }
+#maintenance :is([data-code=stopped], [data-code=unreachable]) strong { color: var(--bs-warning-text-emphasis); }
+#maintenance :is([data-code=approval], [data-code=installable]) strong { color: var(--bs-primary-text-emphasis); }

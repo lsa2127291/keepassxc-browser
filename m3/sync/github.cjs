@@ -136,8 +136,8 @@ async function project(api) {
         }
     }
     const owners = await readFile(api, '.github/CODEOWNERS', base);
-    const tail = owners.bytes.toString().split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#')).slice(-2);
-    check([ '/.github/', '/m3/' ].every(path => tail.some(line => {
+    const tail = owners.bytes.toString().split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#')).slice(-3);
+    check([ '/.github/', '/m3/', '/m4/' ].every(path => tail.some(line => {
         const [ pattern, ...users ] = line.split(/\s+/);
         return pattern === path && users.length && users.every(u => /^@[\w-]+(?:\/[\w-]+)?$/.test(u));
     })), 'missing-workflow-owners');

@@ -20,7 +20,7 @@ function fixture() {
     const e = { repository: LAB, branch: 'master', version: pull.version, tag: pull.tag, upstream: head,
         base, head, commit, tree, archiveSha256: '1'.repeat(64), sensitive: [], approval: null };
     const required = [ [ 'build', 1 ], [ 'lint', 1 ], [ 'upstream', 22, 2 ], [ 'm1', 62 ], [ 'm2', 114 ],
-        [ 'chrome', 60 ], [ 'privacy', 2 ], [ 'forms', 30 ], [ 'integration', 13 ], [ 'upgrade-lab', 4 ] ];
+        [ 'chrome', 60 ], [ 'privacy', 2 ], [ 'forms', 30 ], [ 'integration', 13 ], [ 'm4', 53 ], [ 'upgrade', 7 ] ];
     e.checks = required.map(args => receipt(e, ...args));
     return e;
 }
@@ -100,7 +100,8 @@ test('AC-032 • no name-only bot, external project, hand-edited head, branch dr
         assert.throws(() => validate({ ...pull, ...change }));
     }
     for (const file of [ 'm3/gate.cjs', 'm3/gate/results.cjs', 'm1/chrome.cjs', 'm2/tests/state.test.cjs',
-        'playwright.config.ts', 'tests/page.spec.ts', '.github/workflows/m3-gate.yml' ]) {
+        'playwright.config.ts', 'tests/page.spec.ts', '.github/workflows/m3-gate.yml', '.github/CODEOWNERS',
+        'm4/integration.cjs', 'm4/integration/fixture.cjs', 'm4/tests/updater.test.cjs', 'm4/engine/verify.cjs' ]) {
         assert.throws(() => protectedInputs([ { path: file } ]));
     }
 });
@@ -132,7 +133,7 @@ test('AC-032/033 • strict lab receipts bind the entire content and every run, 
 });
 
 test('AC-032 • status-only, empty, omitted, extra skipped and synthetic counts cannot stand in for test execution', () => {
-    for (const name of [ 'm1', 'm2' ]) {
+    for (const name of [ 'm1', 'm2', 'm4' ]) {
         assert.throws(() => contracts(name, '1..0\n# pass 0', 'darwin'));
         assert.throws(() => contracts(name, 'ok 1 - placeholder\n# pass 114', 'darwin'));
     }
@@ -230,7 +231,7 @@ test('AC-032 • real PR commands have no host authority, trusted dependencies a
     assert.match(dockerfile, /COPY preflight\.cjs/);
     const command = name => containerArgs('/tmp/src', '/tmp/out', 'test-image', name, [ 'test.js' ]);
     if (process.getuid() === 0) return assert.throws(() => command('build'), /root runner/);
-    for (const name of [ 'preflight', 'build', 'upstream', 'm1', 'm2', 'integration' ]) {
+    for (const name of [ 'preflight', 'build', 'upstream', 'm1', 'm2', 'integration', 'm4', 'upgrade' ]) {
         const argv = command(name);
         for (const flag of [ '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges' ]) {
             assert.ok(argv.includes(flag), flag);

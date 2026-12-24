@@ -4,7 +4,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { isDeepStrictEqual: same } = require('node:util');
 const { assertEvidence, check, hash, classify, LAB } = require('./policy.cjs');
-const { unzip, MAX_BYTES } = require('../release/archive.cjs');
+const { unzip, publicOnly, MAX_BYTES } = require('../release/archive.cjs');
+const { canonical, jsDigest, validate } = require('../release/worker.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 const LIMIT = 64 * 1024 * 1024;
@@ -35,16 +36,21 @@ function init(out) {
 
 function labRepo(out) {
     const repo = init(out);
-    // Allow new M3 sources during development. No ignored output, general untracked files or symlinks.
+    // Allow only project-owned development paths. Never sweep the working
+    // directory for untracked profiles, archives, credentials or keys.
     const tracked = git(ROOT, 'ls-files', '-z', '--cached').split('\0').filter(Boolean);
     const additions = git(ROOT, 'ls-files', '-z', '--others', '--exclude-standard').split('\0').filter(name =>
-        /^(?:m3\/(?:[A-Z]+\.md|(?:gate|sync|release|verify)\.cjs|(?:gate|sync|release)\/[\w-]+\.cjs|gate\/Dockerfile|sync\/history\.json|tests\/(?:gate|sync|release|verify)[\w-]*\.test\.cjs)|\.github\/(?:CODEOWNERS|workflows\/m3-(?:gate|release|sync)\.yml)|docs\/M3[^/]*\.md)$/.test(name));
+        /^(?:m3\/(?:[A-Z]+\.md|(?:gate|sync|release|verify)\.cjs|(?:gate|sync|release)\/[\w-]+\.cjs|gate\/Dockerfile|sync\/history\.json|tests\/(?:gate|sync|release|verify)[\w-]*\.test\.cjs)|\.github\/(?:CODEOWNERS|workflows\/m3-(?:gate|release|sync)\.yml)|docs\/M[34][^/]*\.md)$/.test(name) ||
+        /^m4\/(?:README\.md|engine\/mac\.c|(?:integration|updater|observer|host)\.cjs|(?:engine|observer|integration)\/[\w-]+\.cjs|tests\/(?:updater-lab|[\w-]+\.test)\.cjs)$/.test(name) ||
+        /^keepassxc-browser\/background\/m4-start-[0-9a-f]{64}\.js$/.test(name) ||
+        /^keepassxc-browser\/(?:background|popups|common|css)\/[\w-]*maintenance[\w-]*\.(?:js|css|html)$/i.test(name));
     for (const name of [ ...tracked, ...additions ]) {
         const src = path.join(ROOT, name);
         if (!fs.existsSync(src)) continue;
         check(fs.realpathSync(src) === src && fs.lstatSync(src).isFile() &&
             !/(?:^|\/)(?:\.env|\.npmrc|node_modules|personal|vault|passwords?|credentials?\.json|profile|secrets?|private)(?:[.\/-]|$)|\.(?:zip|kdbx?|keyx?|crx|pem|har|log)$/i.test(name),
         'unsafe snapshot input');
+        if (additions.includes(name) && /^(m4|keepassxc-browser)\//.test(name)) publicOnly(fs.readFileSync(src));
         const dst = path.join(repo, name);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
@@ -129,7 +135,10 @@ function compare(repo, e) {
     const manifest = 'keepassxc-browser/manifest.json';
     const before = JSON.parse(base.get(manifest).data), after = JSON.parse(merged.get(manifest).data);
     const sensitive = classify(changes, before, after);
-    return { merged, changes, before, sensitive };
+    const originalScripts = before.background.service_worker === canonical ?
+        jsDigest(new Map([ ...base ].filter(([ n ]) => n.startsWith('keepassxc-browser/'))
+            .map(([ n, item ]) => [ n.slice('keepassxc-browser/'.length), item ]))) : null;
+    return { merged, changes, before, sensitive, originalScripts };
 }
 
 function materialize(files, dir) {
@@ -160,6 +169,7 @@ function inspect(archive, comparison, version) {
         const entry = payload.get(name);
         check(entry?.mode === file.mode && file.data.equals(entry.data), 'archive differs from trial');
     }
+    if (manifest.manifest_version === 3) validate(payload, manifest, comparison.originalScripts);
     return { sensitive, archiveSha256: hash(bytes) };
 }
 

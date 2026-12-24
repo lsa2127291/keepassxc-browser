@@ -2,6 +2,35 @@
 
 const kpxcEvent = {};
 
+// A worker starting with several windows can initialize currentTabId from a
+// different window. Bind the official chooser to the browser-owned popup and
+// its actual active tab. Opening an extension page in a tab is insufficient.
+async function chooserTab(sender, id, basic) {
+    const popup = chrome.runtime.getURL(basic ? 'popups/popup_httpauth.html' : 'popups/popup_login.html');
+    if (sender.tab || !Number.isInteger(id) || id < 1 || sender.url?.split('?')[0] !== popup ||
+        sender.origin !== 'chrome-extension://' + chrome.runtime.id) {
+        return null;
+    }
+    try {
+        const tab = await chrome.tabs.get(id);
+        const [ win, popups ] = await Promise.all([
+            chrome.windows.get(tab.windowId), chrome.runtime.getContexts({ contextTypes: [ 'POPUP' ] })
+        ]);
+        // As in C-006, the browser may focus the action bubble itself. On
+        // window switches getLastFocused can also lag a focused window.
+        const front = win.focused ? win : await chrome.windows.getLastFocused();
+        const live = popups.filter(ctx => ctx.contextType === 'POPUP' && ctx.documentId &&
+            ctx.documentUrl?.split('?')[0] === popup &&
+            ctx.documentOrigin === sender.origin && ctx.tabId === -1 && ctx.frameId === 0 &&
+            (!sender.documentId || ctx.documentId === sender.documentId) &&
+            (ctx.windowId === -1 || ctx.windowId === win.id) && (!ctx.incognito || win.incognito));
+        return live.length === 1 && tab.id === id && tab.active && tab.windowId === win.id && front.id === win.id &&
+            typeof tab.incognito === 'boolean' && tab.incognito === win.incognito ? tab : null;
+    } catch (_closed) {
+        return null;
+    }
+}
+
 kpxcEvent.onMessage = async function(request, sender) {
     if (typeof request?.action !== 'string' || sender.id !== chrome.runtime.id) {
         return;
@@ -18,6 +47,15 @@ kpxcEvent.onMessage = async function(request, sender) {
     }
     if (Object.hasOwn(kpxcEvent.messageHandlers, request.action)) {
         await backgroundReady;
+        if (request.action === 'get_login_list' || request.action === 'fill_http_auth') {
+            const fill = request.action === 'fill_http_auth';
+            const basic = fill || request.args === true;
+            const tab = await chooserTab(sender, request.tabId, basic);
+            if (!tab) {
+                return fill ? undefined : basic ? { loginList: [] } : [];
+            }
+            return kpxcEvent.messageHandlers[request.action](tab, fill ? request.args : basic);
+        }
         if (!Object.hasOwn(sender, 'tab') || sender?.tab?.id < 1) {
             sender.tab = {};
             sender.tab.id = tabs.currentTabId;
@@ -285,6 +323,7 @@ kpxcEvent.messageHandlers = {
     'iframe_detected': kpxcEvent.onIframeDetected,
     'init_http_auth': kpxcEvent.initHttpAuth,
     'is_connected': kpxcEvent.getIsKeePassXCAvailable,
+    'is_firefox': () => Boolean(page.isFirefox),
     'is_iframe_allowed': page.isIframeAllowed,
     'is_site_ignored': page.isSiteIgnored,
     'load_keyring': kpxcEvent.onLoadKeyRing,

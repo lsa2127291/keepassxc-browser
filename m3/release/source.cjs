@@ -54,7 +54,7 @@ function mergeLab(out, repo, e) {
     // of the identity, manifest, toolchain or release controls.
     check(!git(repo, ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', e.base, e.commit,
         '--', 'dist', 'keepassxc-browser/manifest.json', 'keepassxc-browser/background/client.js',
-        'm1/identity.json', 'm1/identity.cjs', 'package.json', 'package-lock.json', 'build.js', '.github', 'm3']).length,
+        'm1/identity.json', 'm1/identity.cjs', 'package.json', 'package-lock.json', 'build.js', '.github', 'm3', 'm4']).length,
     'protected-input-changed');
     const merge = git(repo, ['cat-file', 'commit', e.commit]).toString('utf8');
     const root = git(repo, ['ls-tree', '-z', e.tree]).toString().split('\0').filter(Boolean).map(line => {

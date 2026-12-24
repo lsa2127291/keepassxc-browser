@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { ROOT, env, inspect, materialize } = require('./tree.cjs');
 const { check, hash, lintConfig, receipt, suites } = require('./policy.cjs');
 const { contracts, upstream, whole } = require('./results.cjs');
+const { diagnostic: upgradeDiagnostic, regression, testInputs } = require('./upgrade.cjs');
 
 // Diagnostics only. Group order and counts mirror results.whole; no child-provided string reaches the log.
 const integrationCases = Object.freeze({
@@ -124,10 +125,14 @@ function run(cwd, name, program, args, environment) {
     const r = spawnSync(program, args, { cwd, env: environment, timeout: 900000,
         maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] });
     const ok = r.status === 0 && !r.error && !r.signal;
-    if (!ok && program === 'docker') {
+    if (!ok && (program === 'docker' || name === 'upgrade' || name === 'm4')) {
         const detail = name === 'integration' ? integrationDiagnostic(r.stdout, r.stderr) :
-            name === 'chrome' ? chromeDiagnostic(r.stdout, r.stderr) : {};
-        console.error(JSON.stringify({ executor: 'linux-docker', name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT', ...detail }));
+            name === 'chrome' ? chromeDiagnostic(r.stdout, r.stderr) :
+            name === 'upgrade' ? upgradeDiagnostic(r.stderr) :
+            name === 'm4' ? { failedTests: [ ...(r.stdout || '').matchAll(/^not ok ([1-9]\d?) - /gm) ]
+                .map(row => Number(row[1])).filter(n => n <= suites.m4).slice(0, suites.m4) } : {};
+        const executor = program === 'docker' ? 'linux-docker' : 'local-lab';
+        console.error(JSON.stringify({ executor, name, exit: r.status, timeout: r.error?.code === 'ETIMEDOUT', ...detail }));
     }
     check(ok, name + ' did not finish successfully');
     return r.stdout;
@@ -163,6 +168,23 @@ function containerArgs(src, dest, image, name, args) {
     ];
 }
 
+// macOS blocks setuid ps inside sandbox-exec. Build an ordinary user-mode
+// observer from trusted source in EACH fresh copy, under the very same sandbox.
+// No PATH lookup, environment override or prebuilt observer from a trial.
+function compileObserver(src, execute) {
+    const source = 'm4/engine/mac.c';
+    const file = path.join(src, source);
+    const trusted = path.join(ROOT, source);
+    const binary = path.join(src, 'm4/engine/mac-observe');
+    check(fs.lstatSync(file).isFile() && fs.lstatSync(trusted).isFile() &&
+        fs.readFileSync(file).equals(fs.readFileSync(trusted)) &&
+        !fs.lstatSync(binary, { throwIfNoEntry: false }), 'untrusted Mac observer');
+    execute('/usr/bin/clang', [ '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', source, '-o', binary ]);
+    const stat = fs.lstatSync(binary);
+    check(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() &&
+        (stat.mode & 0o6000) === 0 && (stat.mode & 0o100) === 0o100, 'invalid Mac observer');
+}
+
 // Only for our own synthetic lab fork, never a pull_request or downloaded source.
 function local(out, src, dest) {
     const temp = path.join(out, 'tmp');
@@ -182,16 +204,18 @@ function local(out, src, dest) {
         '(deny file-write* (subpath "/Users"))(allow file-write* (subpath (param "LAB")))';
     return (name, args) => {
         if (name === 'upstream') return run(src, name, process.execPath, [ ...args, '--config=m3-offline.config.ts' ], clean);
-        return process.platform === 'darwin' ?
-            run(src, name, '/usr/bin/sandbox-exec', [ '-D', 'LAB=' + out, '-p', profile, process.execPath, ...args ], clean) :
-            run(src, name, process.execPath, args, clean);
+        if (process.platform !== 'darwin') return run(src, name, process.execPath, args, clean);
+        const sandbox = (program, argv) => run(src, name, '/usr/bin/sandbox-exec',
+            [ '-D', 'LAB=' + out, '-p', profile, program, ...argv ], clean);
+        if (name === 'm4' || name === 'upgrade') compileObserver(src, sandbox);
+        return sandbox(process.execPath, args);
     };
 }
 
 function protectedInputs(changes) {
     // A candidate cannot replace the inventory, runner, its imports, policy or dependency sources.
     for (const { path: file } of changes) {
-        check(!lintConfig(file) && !/^(?:m[123]\/|tests\/|playwright\.config\.|\.github\/workflows\/m3-gate\.yml|\.gitattributes$)/i.test(file) &&
+        check(!lintConfig(file) && !/^(?:m[1234]\/|tests\/|playwright\.config\.|\.github\/(?:workflows\/m3-(?:gate|release|sync)\.yml|CODEOWNERS)$|\.gitattributes$|keepassxc-browser\/background\/nacl\.min\.js$)/i.test(file) &&
             !/(^|\/)(?:node_modules|\.npmrc|tsconfig\.json|\.pnp\.)/i.test(file), 'protected gate input changed');
     }
 }
@@ -218,6 +242,7 @@ function useDocker(lab, environment) {
 function runCandidate(out, comparison, e, lab, progress = () => {}) {
     check(process.versions.node.split('.')[0] === '24', 'Node 24 required');
     protectedInputs(comparison.changes);
+    testInputs(comparison.merged);
     check(!comparison.sensitive.includes('dependencies'), 'dependency source needs a trusted toolchain refresh');
     const src = path.join(out, 'input'), dest = path.join(out, 'output');
     materialize(comparison.merged, src);
@@ -257,9 +282,22 @@ function runCandidate(out, comparison, e, lab, progress = () => {}) {
         const args = docker && name === 'chrome' ? chromeArgs() : [ script ];
         record(name, whole(name, execute(name, args)));
     }
+    // Docker already creates a fresh container for each command. The local
+    // synthetic lab must not inherit a writable copy from a preceding suite.
+    const runFresh = docker ? execute : (name, args) => {
+        const dir = fs.mkdtempSync(path.join(out, 'm4-'));
+        try {
+            const fresh = path.join(dir, 'input');
+            materialize(comparison.merged, fresh);
+            return local(dir, fresh, dest)(name, args);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    };
+    regression(comparison.merged, runFresh, record, archive, platform, e);
     check(hash(fs.readFileSync(archive)) === e.archiveSha256, 'archive changed during checks');
     fs.rmSync(src, { recursive: true, force: true });
     return { archive, checks };
 }
 
-module.exports = { chromeArgs, chromeDiagnostic, containerArgs, integrationDiagnostic, lint, protectedInputs, runCandidate, useDocker };
+module.exports = { chromeArgs, chromeDiagnostic, compileObserver, containerArgs, integrationDiagnostic, lint, protectedInputs, runCandidate, useDocker };

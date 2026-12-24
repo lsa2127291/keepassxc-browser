@@ -1,11 +1,12 @@
 'use strict';
 const { check, hash, suites } = require('./policy.cjs');
 
-// Hash of JSON.stringify(sorted test titles) in the protected M2 baseline. Empty files,
+// Hash of JSON.stringify(sorted test titles) in the protected baseline. Empty files,
 // replacement tests, extra skip directives or a changed inventory require maintainer review.
 const inventory = {
     m1: 'f3fdbe0525585d900b0c9b73a9e5d408058f04d51ef02eebe25a58c1b0d8e93d',
-    m2: '63f9c0a9a31dfd15555417024507f46f9e4abeb2aeab098043a0912b04b7fd0f'
+    m2: '63f9c0a9a31dfd15555417024507f46f9e4abeb2aeab098043a0912b04b7fd0f',
+    m4: 'c3373a5aa5e4c04ecb279815282aac1abe4a1cf0cce1848599d8fee84a3ea67f'
 };
 const swift = 'Swift classifier requires consistent console records and the kernel confirms only a reaped test child';
 function contracts(name, text, platform) {
@@ -17,6 +18,9 @@ function contracts(name, text, platform) {
         return excluded && title === swift + ' # SKIP' ? swift : title;
     });
     check(!/^not ok /m.test(text) && rows.length === count && hash(JSON.stringify(names.sort())) === inventory[name] &&
+        (name !== 'm4' || (text.startsWith('TAP version 13\n') && !/ # (?:SKIP|TODO)\b/i.test(text) &&
+            (text.match(/^1\.\./gm) || []).length === 1 && (text.match(/^# tests /gm) || []).length === 1 &&
+            /\n# todo 0\n# duration_ms \d+(?:\.\d+)?\n$/.test(text))) &&
         (text.match(/ # SKIP/g) || []).length === excluded &&
         text.includes('\n1..' + count + '\n# tests ' + count + '\n# suites 0\n# pass ' + (count - excluded) +
             '\n# fail 0\n# cancelled 0\n# skipped ' + excluded + '\n# todo 0\n'), 'invalid ' + name + ' TAP results');

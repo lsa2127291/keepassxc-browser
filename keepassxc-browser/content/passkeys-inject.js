@@ -11,6 +11,45 @@ const PASSKEYS_WAIT_FOR_LIFETIMER = 30;
 /** @type {Function?} */
 let passkeysLifetimeTimerAbortFunc = null;
 
+// Chrome can inject document_start while replacing the old worker. Retry
+// only these fixed, idempotent reads in this document's isolated world.
+// Never accept a caller's payload, an unlock flag, or a write to replay.
+globalThis.kpxcStartupRead = async function(action) {
+    if (![ 'load_settings', 'is_site_ignored', 'is_firefox', 'get_status' ].includes(action)) {
+        throw new Error('Unsupported initialization read');
+    }
+    for (const delay of [ 0, 50, 100, 250, 500, 1000, 2000, 4000 ]) {
+        if (delay) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
+        const request = { action };
+        if (action === 'get_status') {
+            request.args = [ true ]; // internal status only, never unlock
+        } else if (action === 'is_site_ignored') {
+            request.args = [ window.self.location.href, true ];
+        }
+        try {
+            const value = await chrome.runtime.sendMessage(request);
+            if (action === 'is_site_ignored') {
+                if (typeof value === 'boolean' && window.self.location.href === request.args[0]) {
+                    return value;
+                }
+            } else if (action === 'is_firefox') {
+                if (typeof value === 'boolean') {
+                    return value;
+                }
+            } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+                return value;
+            }
+        } catch (error) {
+            if (!/receiving end does not exist|could not establish connection|(?:port|channel) closed/i.test(error?.message)) {
+                break;
+            }
+        }
+    }
+    throw new Error('Extension initialization read unavailable');
+};
+
 // Apply a script to the page for intercepting Passkeys (WebAuthn) requests
 const enablePasskeys = async function() {
     const passkeysLogDebug = function(message, extra) {
@@ -158,22 +197,19 @@ const initContent = async () => {
         return;
     }
 
-    const settings = await chrome.runtime.sendMessage({ action: 'load_settings' });
-    if (!settings) {
-        console.log('Error: Cannot load extension settings');
+    const settings = await globalThis.kpxcStartupRead('load_settings');
+    if (!settings.passkeys) {
         return;
     }
 
-    if (await chrome.runtime.sendMessage({ action: 'is_site_ignored', args: [ window.self.location.href, true ] })) {
+    if (await globalThis.kpxcStartupRead('is_site_ignored')) {
         console.log('This site is ignored in Site Preferences.');
         return;
     }
 
-    if (settings.passkeys) {
-        kpxcPasskeysUtils.debugLogging = settings?.debugLogging;
-        kpxcPasskeysUtils.passkeysFallback = settings?.passkeysFallback;
-        enablePasskeys();
-    }
+    kpxcPasskeysUtils.debugLogging = settings.debugLogging;
+    kpxcPasskeysUtils.passkeysFallback = settings.passkeysFallback;
+    await enablePasskeys();
 };
 
-initContent();
+initContent().catch(() => console.warn('KeePassXC-Browser: Cannot initialize passkeys in this document.'));

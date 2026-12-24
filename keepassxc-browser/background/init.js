@@ -98,9 +98,13 @@ const initListeners = function() {
         });
     });
 
-    // Show getting started page after first install
-    browser.runtime.onInstalled.addListener((details) => {
-        if (details?.reason === 'install') {
+    // Chrome can report "install" again on a command-line load of the same
+    // unpacked version. Snapshot presence before initSettings writes defaults.
+    // Reopening onboarding would take the active tab away from a restored site
+    // and prevent the official active-tab-only fill and database broadcasts.
+    const fresh = chrome.storage?.local?.getBytesInUse('settings').then(bytes => bytes === 0, () => false);
+    browser.runtime.onInstalled.addListener(async (details) => {
+        if (details?.reason === 'install' && await fresh) {
             browser.tabs.create({
                 url: 'options/getting_started.html',
             });

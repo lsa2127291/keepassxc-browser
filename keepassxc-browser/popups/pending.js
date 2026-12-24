@@ -21,6 +21,52 @@
     };
     const kinds = { register: '注册', login: '登录', change: '修改密码', reset: '重置密码', manual: '主动保存' };
     const results = { success: '网站已确认成功', challenge: '等待二次验证', unconfirmed: '待确认' };
+    const issues = {
+        conflict: [ '合并冲突', '请在同步 PR 中解决冲突，再运行检查。' ],
+        checks: [ '构建或检查未通过', '请查看检查结果，修复后重新运行。' ],
+        sync: [ '同步失败', '请核对同步任务、上游版本和本机更新程序。' ],
+        install: [ '安装失败', '请按本机恢复说明核对安装包和目录。' ],
+        recovery: [ '待恢复', '请按本机恢复说明重启浏览器或重新加载扩展，再核实版本、关联和填充。' ],
+        repair: [ '请检查桌面连接', '请启动 KeePassXC，检查浏览器集成和关联后重连。' ],
+        stopped: [ '任务未运行', '超过 24 小时没有核实到计划检查，请查看 GitHub Actions。' ],
+        unreachable: [ '更新源不可达／限流', '已连续 24 小时无法核实，请检查网络或等待限流解除。' ],
+        offline: [ '待联网核对', '联网或限流解除后将自动重试。' ],
+        approval: [ '待批准', '请在 GitHub 或本机核对变更和权限后再批准。' ],
+        installable: [ '待安装', '新版已通过校验，浏览器正常退出后将自动安装。' ]
+    };
+
+    // Public maintenance text lives after both credential sections. Updates
+    // never clear a form, steal focus or interrupt the recovery countdown.
+    function maintenance(view) {
+        const section = document.getElementById('maintenance');
+        const header = element('header');
+        header.append(element('h2', '扩展维护'), element('span', '本机版本 ' + chrome.runtime.getManifest().version));
+        const checked = view?.checkedAt;
+        const time = element('time', '最近检查　' + (Number.isSafeInteger(checked) ?
+            new Date(checked).toLocaleString('zh-CN', { hour12: false }) : '尚未核实'));
+        if (Number.isSafeInteger(checked)) {
+            time.dateTime = new Date(checked).toISOString();
+        }
+        section.replaceChildren(header, time);
+        if (!view) {
+            section.append(element('p', '尚未收到维护状态，请检查本机更新程序和原生消息配置。'));
+        }
+        for (const { code, url } of view?.issues || []) {
+            const [ title, hint ] = issues[code];
+            const row = element('p');
+            row.dataset.code = code;
+            row.append(element('strong', title), element('span', hint));
+            if (url) {
+                const a = element('a', url.includes('/pull/') ? '查看 PR' : '查看运行详情');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                row.append(a);
+            }
+            section.append(row);
+        }
+        section.hidden = false;
+    }
 
     function element(tag, text, cls) {
         const node = document.createElement(tag);
@@ -416,6 +462,8 @@
             const { id } = await chrome.windows.getCurrent();
             history.replaceState(null, '', '?view=' + msg.challenge + '&window=' + id);
             request('open', { windowId: id });
+        } else if (msg.event === 'maintenance') {
+            maintenance(msg.view);
         } else if (msg.event === 'refresh') {
             clear();
             if (msg.result === 'connection') {

@@ -49,8 +49,8 @@ jobs:
           if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) process.exit(1);
           // Match the sync preflight without importing any code from this checkout.
           const tail = fs.readFileSync(file, 'utf8').split(/\r?\n/).map(s => s.trim())
-              .filter(s => s && !s.startsWith('#')).slice(-2);
-          if (!['/.github/', '/m3/'].every(path => tail.some(line => {
+              .filter(s => s && !s.startsWith('#')).slice(-3);
+          if (!['/.github/', '/m3/', '/m4/'].every(path => tail.some(line => {
               const [pattern, ...owners] = line.split(/\s+/);
               return pattern === path && owners.length && owners.every(u => /^@[\w-]+(?:\/[\w-]+)?$/.test(u));
           }))) process.exit(1);

@@ -5,7 +5,11 @@
 
     $('#lock-database-button').show();
 
-    const basicAuthLogins = await getLoginData(true);
+    const tab = await getCurrentTab();
+    if (!tab) {
+        return;
+    }
+    const basicAuthLogins = await getLoginData(true, tab);
     if (document.getElementById('recovery').dataset.revoked) {
         return;
     }
@@ -17,14 +21,15 @@
         a.textContent = login.login + ' (' + login.name + ')';
         a.setAttribute('id', '' + i);
 
-        a.addEventListener('click', (e) => {
+        a.addEventListener('click', async (e) => {
             if (!e.isTrusted) {
                 return;
             }
 
             const credentials = basicAuthLogins.loginList[Number(e.target.id)];
-            browser.runtime.sendMessage({
+            await browser.runtime.sendMessage({
                 action: 'fill_http_auth',
+                tabId: tab.id,
                 args: credentials
             });
 
@@ -47,8 +52,9 @@
 
     $('#btn-dismiss').addEventListener('click', async () => {
         // Return empty credentials
-        browser.runtime.sendMessage({
+        await browser.runtime.sendMessage({
             action: 'fill_http_auth',
+            tabId: tab.id,
             args: { login: '', password: '' }
         });
 
