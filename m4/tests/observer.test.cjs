@@ -80,7 +80,7 @@ test('AC-034 • offline startup, continuous inability at 24h, restart and netwo
     assert.equal(recovered.failures, 0);
 });
 
-test('AC-034 • retry-after, reset and exponential backoff survive process handoff without leaking errors', async () => {
+test('AC-034 • retry-after, reset and exponential backoff survive process handoff without leaking errors', async t => {
     const source = fixture(now);
     const until = now + 240000;
     const marker = crypto.randomUUID();
@@ -90,6 +90,7 @@ test('AC-034 • retry-after, reset and exponential backoff survive process hand
     let state = await poll(null, source);
     assert.equal(state.nextAt, until);
     assert.equal(source.calls.length, 1);
+    await cliQuota(t, saved(state), until);
     state = await poll(saved(state), { ...source, online: false, now: now + 2000 });
     state = await poll(saved(state), { ...source, online: true, now: until - 1 });
     assert.equal(source.calls.length, 1);
@@ -108,7 +109,100 @@ test('AC-034 • retry-after, reset and exponential backoff survive process hand
     assert.equal(current.failures, 0);
 });
 
-test('AC-034 • unrelated repositories, jobs, commits or malformed replies cannot establish a fresh check', async () => {
+const project = { id: 123, full_name: repository, private: false, visibility: 'public' };
+const apiHeaders = { 'content-type': 'application/json', 'x-ratelimit-limit': '5000' };
+
+async function cliQuota(t, paused, until) {
+    const source = fixture(now);
+    const sent = [], marker = crypto.randomUUID();
+    const cli = { ...source, cliId: project.id, now: now + 1 };
+    let answer;
+    // Drive the real argv, bounded response parser and scheduler. Never
+    // execute a user's installed CLI during offline regression tests.
+    t.mock.method(require('node:child_process'), 'execFile', (bin, args, options, done) => {
+        sent.push({ bin, args, options });
+        const endpoint = args.at(-1).slice('repositories/123'.length);
+        if (answer) return answer(done);
+        const data = endpoint ? source.fetch('https://api.github.com/repos/' + repository + endpoint,
+            { method: 'GET', redirect: 'error', credentials: 'omit' }) : Promise.resolve(Response.json(project));
+        data.then(r => r.text()).then(body => done(null, Buffer.from(
+            'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Limit: 5000\r\n\r\n' + body)));
+    });
+    // A legacy anonymous pause must not block an explicitly enabled login.
+    delete paused.anonymousPause;
+    const active = await poll(paused, cli);
+    assert.equal(active.checkedAt, cli.now);
+    assert.equal(active.via, 'github-cli');
+    assert.equal(active.anonymousPause, until);
+    assert.ok(sent.length > 5 && sent.length === source.calls.length + 1);
+    for (const { bin, args, options } of sent) {
+        assert.ok(require('node:path').isAbsolute(bin));
+        assert.deepEqual(args.slice(0, 6), ['api', '--hostname', 'github.com', '--method', 'GET', '--include']);
+        assert.match(args.at(-1), /^repositories\/123(?:\/|$)/);
+        assert.equal(options.shell, false);
+        assert.ok(options.maxBuffer < 9 * 1024 * 1024 && options.signal);
+        assert.equal(options.env.GH_PROMPT_DISABLED, '1');
+        for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'GH_DEBUG', 'PATH']) {
+            assert.ok(!(name in options.env));
+        }
+    }
+    const before = source.calls.length;
+    await poll(saved(active), { ...source, now: now + 2 });
+    assert.equal(source.calls.length, before);
+    for (const body of [
+        'HTTP/2.0 302 Found\r\nLocation: https://example.invalid/\r\n\r\n',
+        'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Limit: 5000\r\n\r\n{',
+        'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-RateLimit-Limit: 5000\r\n\r\n'.padEnd(9 * 1024 * 1024)
+    ]) {
+        answer = done => done(null, Buffer.from(body));
+        const bad = await poll(null, cli);
+        assert.equal(bad.checkedAt, null);
+        assert.deepEqual(codes(bad), ['offline']);
+        assert.equal(source.calls.length, before);
+    }
+    // No transport switch in response to a quota error. An unavailable
+    // login can fall back only if the public clock also permits a request.
+    for (const code of [403, 429]) {
+        answer = done => done({ code: 1 }, Buffer.from('HTTP/2.0 ' + code +
+            ' Error\r\nRetry-After: 600\r\nX-RateLimit-Remaining: 0\r\n\r\n' + marker));
+        const calls = sent.length;
+        const held = await poll(paused, cli);
+        assert.equal(held.cliPause, cli.now + 600000);
+        assert.equal(held.checkedAt, null);
+        assert.equal(sent.length, calls + 1);
+        const switched = await poll(saved(held), { ...source, now: now + 2 });
+        await poll(saved(switched), { ...cli, now: now + 3 });
+        assert.equal(sent.length, calls + 1);
+        assert.equal(source.calls.length, before);
+        assert.ok(!JSON.stringify(held).includes(marker));
+    }
+    let probes = 0;
+    cli.fetch = (url, options) => {
+        if (!url.endsWith('/repos/' + repository)) return source.fetch(url, options);
+        probes++;
+        assert.equal(options.credentials, 'omit');
+        assert.equal(options.redirect, 'error');
+        assert.ok(!new Headers(options.headers).has('authorization'));
+        return Response.json(project);
+    };
+    for (const [code, output] of [['ENOENT', ''], [4, ''], [1, 'HTTP/2.0 401 Unauthorized\r\n\r\n']]) {
+        answer = done => done({ code, message: marker }, Buffer.from(output));
+        const count = source.calls.length;
+        const initial = probes;
+        const held = await poll(paused, cli);
+        assert.equal(held.nextAt, until);
+        assert.equal(probes, initial);
+        assert.equal(source.calls.length, count);
+        const fallback = await poll(saved(held), { ...cli, now: until });
+        assert.equal(fallback.via, 'anonymous');
+        assert.equal(fallback.checkedAt, until);
+        assert.equal(probes, initial + 1);
+        assert.ok(source.calls.length > count);
+        assert.ok(!JSON.stringify(fallback).includes(marker));
+    }
+}
+
+test('AC-034 • unrelated repositories, jobs, commits or malformed replies cannot establish a fresh check', async t => {
     for (const tamper of [
         source => { source.sync[0].repository = { full_name: 'someone/else', private: false }; },
         source => { source.sync[0].path = '.github/workflows/m3-gate.yml'; },
@@ -131,6 +225,24 @@ test('AC-034 • unrelated repositories, jobs, commits or malformed replies cann
         await assert.rejects(() => poll(null, { ...source, repository }));
     }
     assert.equal(source.calls.length, 0);
+    let reply, calls = 0;
+    t.mock.method(require('../observer/cli.cjs'), 'get', async () => {
+        calls++;
+        return reply;
+    });
+    for (const cliId of [0, -1, 1.1, '123', 'https://example.invalid']) {
+        await assert.rejects(poll(null, { ...source, cliId }));
+    }
+    assert.equal(calls, 0);
+    for (const info of [{ ...project, id: 124 }, { ...project, private: true },
+        { ...project, full_name: 'another/project' }, { ...project, visibility: 'internal' }]) {
+        const before = calls;
+        reply = Response.json(info, { headers: apiHeaders });
+        const held = await poll(null, { ...source, cliId: project.id });
+        assert.equal(held.checkedAt, null);
+        assert.equal(calls, before + 1);
+        assert.equal(source.calls.length, 0);
+    }
 });
 
 test('AC-035 • coexisting public failures survive offline and clear independently only with new evidence', async () => {

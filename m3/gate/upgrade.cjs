@@ -8,7 +8,7 @@ const { contracts } = require('./results.cjs');
 // Digest of sorted [path, sha256(bytes)] pairs for the *test* side. This is
 // independent of TAP title/count checks. Editing an assertion without changing
 // the test's name also requires review of this protected controller.
-const inputDigest = '9527b940c842696e0b2fd11e6a31ec1b4431283965dcdfe4c3145c977e01b4e5';
+const inputDigest = '511d14b721d1de92cea005d8791b860fa5d76f7dcba75035ff12182e4a51b91c';
 function testInputs(merged) {
     check(!merged.has('m4/engine/mac-observe'), 'prebuilt Mac observer forbidden');
     const files = [ ...merged.keys() ].filter(file =>

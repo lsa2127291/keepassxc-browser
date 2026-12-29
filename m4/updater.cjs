@@ -19,7 +19,6 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
-const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { check } = require('../m3/release/archive.cjs');
@@ -153,6 +152,20 @@ function connected() {
     } catch { return false; }
 }
 
+// This opt-in affects public metadata only. It never supplies or changes
+// an issuer, a release pin, a download source or an installation permission.
+async function githubCli(root, value) {
+    const id = value === 'off' ? null : Number(value);
+    check(id === null || (Number.isSafeInteger(id) && id > 0 && String(id) === value), 'github-cli-id');
+    return transaction(root, state => {
+        check(!state.polling || state.polling.until <= Date.now(), 'poll-in-progress');
+        check(id === null || (state.repository && (!state.repositoryId || state.repositoryId === value)),
+            'github-cli-repository');
+        state.observerCliId = id;
+        return { githubCli: id !== null };
+    });
+}
+
 async function observe(root, { online = connected(), fetch = globalThis.fetch, startup = false } = {}) {
     const now = Date.now(), id = randomUUID();
     const config = transaction(root, state => {
@@ -160,16 +173,17 @@ async function observe(root, { online = connected(), fetch = globalThis.fetch, s
             return null;
         }
         state.polling = { id, until: now + 180000 };
-        return { repository: state.repository, branch: state.branch, previous: state.observer };
+        return { repository: state.repository, branch: state.branch, previous: state.observer,
+            cliId: state.observerCliId ?? null };
     });
     if (!config) return status(root);
-    const { repository, branch, previous } = config;
+    const { repository, branch, previous, cliId } = config;
     // Restarting a healthy monitor requests an immediate independent check.
     // A process restart cannot defeat an outstanding retry/rate-limit delay.
     if (startup && previous && !previous.failures) previous.nextAt = 0;
     let result;
     try {
-        result = await require('./observer.cjs').poll(previous, { repository, branch, now, online, fetch });
+        result = await require('./observer.cjs').poll(previous, { repository, branch, now, online, fetch, cliId });
     } finally {
         transaction(root, state => {
             if (state.polling?.id !== id) return;
@@ -226,13 +240,15 @@ async function verifyLoaded(root, context, page, equal) {
     return require('./tests/updater-lab.cjs').verifyLoaded(root, context, page, equal);
 }
 
-module.exports = { init, trust, stage, download, approve, tick, status, exchange, watch, observe, challenge, attest, verifyLoaded };
+module.exports = { init, trust, stage, download, approve, tick, status, exchange, watch, observe, githubCli,
+    challenge, attest, verifyLoaded };
 
 async function main([command, root, ...args]) {
     const arity = { init: 1, trust: 2, stage: 1, download: 1, approve: 1, tick: 0, status: 0,
-        watch: 0, observe: 0, challenge: 0, attest: 1 };
+        watch: 0, observe: 0, 'github-cli': 1, challenge: 0, attest: 1 };
     check(Object.hasOwn(arity, command) && root && args.length === arity[command], 'usage');
     if (command === 'init') return init(root, JSON.parse(read(args[0])));
+    if (command === 'github-cli') return githubCli(root, args[0]);
     if (command === 'download') {
         check(/^[1-9]\d*$/.test(args[0]), 'serial');
         return download(root, Number(args[0]));

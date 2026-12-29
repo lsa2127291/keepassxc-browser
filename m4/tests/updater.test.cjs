@@ -836,6 +836,29 @@ test('AC-034 and AC-035 watch starts, reconnects and preserves public evidence a
         stop.abort();
         await loop;
     }
+    // Configure only the observer, preserving issuer trust and the C-008 view.
+    const snapshot = () => transaction(m.root, s => s, true);
+    const before = snapshot();
+    for (const value of ['0', '-1', '01', '1e5', '1.1', '--host', '9007199254740992']) {
+        await assert.rejects(updater.githubCli(m.root, value));
+    }
+    assert.deepEqual(JSON.parse(execute('github-cli', m.root, '123').stdout), { githubCli: true });
+    assert.deepEqual(snapshot(), { ...before, observerCliId: 123 });
+    const adapter = require('../observer/cli.cjs');
+    const login = t.mock.method(adapter, 'get', async id => {
+        assert.equal(id, 123);
+        return null;
+    });
+    const fetch = (url, options) => url.endsWith('/repos/' + repository) ?
+        Response.json({ id: 123, full_name: repository, private: false, visibility: 'public' }) :
+        fixtureFetch(url, options);
+    const checked = await updater.observe(m.root, { online: true, fetch });
+    assert.equal(login.mock.callCount(), 1);
+    assert.equal(snapshot().observer.via, 'anonymous');
+    assert.ok(!checked.view.issues.some(i => i.code === 'offline'));
+    assert.deepEqual(Object.keys(checked.view).sort(), ['checkedAt', 'issues']);
+    await updater.githubCli(m.root, 'off');
+    assert.equal(snapshot().observerCliId, null);
 });
 
 test('AC-037 and AC-039 no private fields, permission history or session details cross the device boundary', async t => {

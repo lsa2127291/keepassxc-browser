@@ -2,8 +2,8 @@
 
 // The observer is a public, read-only client. GitHub descriptions, actor
 // identities, source code, review bodies and workflow logs never become
-// updater state. In particular, no tokens, host credentials or page URLs are
-// sent. Do not follow a repository redirect to a different trust boundary.
+// updater state. Optional authentication is delegated to the local GitHub
+// CLI for a pinned public repository only. The updater never handles a token.
 const day = 86400000;
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const commit = sha => typeof sha === 'string' && /^(?!0+$)[a-f0-9]{40}$/.test(sha);
@@ -36,13 +36,40 @@ function retryAt(headers, now) {
     return Number.isSafeInteger(at) && at > now ? at : 0;
 }
 
-function github({ repository, branch, fetch, now }) {
+function github({ repository, branch, fetch, now, cliId = null, anonymousPause = 0 }) {
     const project = 'https://github.com/' + repository;
     const query = encodeURIComponent(branch);
-    const signal = AbortSignal.timeout(20000);
+    // The CLI starts a bounded child per request. Keep the whole sequence
+    // (including a possible public fallback) well within the 180s poll lease.
+    const signal = AbortSignal.timeout(cliId === null ? 20000 : 60000);
     let calls = 0;
     let pause = 0;
     let unavailable = false;
+    let useCli = cliId !== null;
+
+    async function request(path) {
+        if (useCli) {
+            const response = await require('./cli.cjs').get(cliId, path, signal);
+            if (response && response.headers.get('x-ratelimit-limit') !== '60') {
+                if (response.ok) check(Number(response.headers.get('x-ratelimit-limit')) > 60);
+                return response;
+            }
+            // Only an absent CLI or unavailable login can select public mode.
+            // Never mix transports mid-poll or retry a 403/429 anonymously.
+            check(path === '');
+            useCli = false;
+            if (response) return response;
+        }
+        if (now < anonymousPause) {
+            pause = anonymousPause;
+            throw new Error('Public quota paused');
+        }
+        return fetch('https://api.github.com/repos/' + repository + path, {
+            method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store', signal,
+            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KeePassXC-Browser-maintenance',
+                'X-GitHub-Api-Version': '2026-03-10' }
+        });
+    }
 
     async function get(path) {
         // A partial page or an oversized response is never evidence of
@@ -50,11 +77,7 @@ function github({ repository, branch, fetch, now }) {
         check(!unavailable && !pause && ++calls <= 24);
         let response;
         try {
-            response = await fetch('https://api.github.com/repos/' + repository + path, {
-                method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store', signal,
-                headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KeePassXC-Browser-maintenance',
-                    'X-GitHub-Api-Version': '2026-03-10' }
-            });
+            response = await request(path);
         } catch {
             unavailable = true;
             throw new Error('Network unavailable');
@@ -69,6 +92,15 @@ function github({ repository, branch, fetch, now }) {
             throw new Error('Public request unavailable');
         }
         return response.json();
+    }
+
+    async function start() {
+        if (cliId === null) return;
+        // Name changes, transfers, private repositories and replacements
+        // must fail before reading workflow, release or pull data.
+        const info = await get('');
+        check(info?.id === cliId && info.full_name === repository && info.private === false &&
+            info.visibility === 'public');
     }
 
     async function runs(kind) {
@@ -212,7 +244,8 @@ function github({ repository, branch, fetch, now }) {
         }
         return issues;
     }
-    return { workflow, releases, pulls, get pause() { return pause; } };
+    return { start, workflow, releases, pulls, get pause() { return pause; },
+        get via() { return useCli ? 'github-cli' : 'anonymous'; } };
 }
 
 module.exports = { github, day };

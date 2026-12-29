@@ -38,6 +38,10 @@ function restore(old, repository, branch) {
         scheduledAt: stamp(old.scheduledAt), absentSince: stamp(old.absentSince),
         stopped: old.stopped === true, online: old.online === true,
         failedSince: stamp(old.failedSince), pause: stamp(old.pause) ?? 0,
+        preferCli: old.preferCli === true, via: old.via === 'github-cli' ? 'github-cli' : 'anonymous',
+        // Devices predating CLI support only have the anonymous pause field.
+        anonymousPause: stamp(old.anonymousPause) ?? stamp(old.pause) ?? 0,
+        cliPause: stamp(old.cliPause) ?? 0,
         failures: Number.isSafeInteger(old.failures) && old.failures > 0 ? Math.min(old.failures, 8) : 0,
         sync: issues('sync'), gate: issues('gate'), publish: issues('publish'), pulls: issues('pulls'),
         release: Number.isSafeInteger(release?.id) && release.id > 0 && validTime(release.publishedAt) ?
@@ -55,13 +59,21 @@ function finish(state, now) {
     return state;
 }
 
-async function poll(previous, { repository, branch, now = Date.now(), online = true, fetch = globalThis.fetch }) {
+async function poll(previous, { repository, branch, now = Date.now(), online = true,
+    fetch = globalThis.fetch, cliId = null }) {
     if (typeof repository !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repository) ||
         !repository.split('/').every(token) || typeof branch !== 'string' || branch.length > 255 ||
-        !branch.split('/').every(token) || branch.includes('..') || !validTime(now) || typeof online !== 'boolean') {
+        !branch.split('/').every(token) || branch.includes('..') || !validTime(now) || typeof online !== 'boolean' ||
+        (cliId !== null && (!Number.isSafeInteger(cliId) || cliId < 1))) {
         throw new Error('Invalid observation settings');
     }
     const state = restore(previous, repository, branch);
+    // Switching to a newly authorized quota may trigger a check immediately.
+    // Neither switching back nor restarting clears a quota's own deadline.
+    if (state.preferCli !== (cliId !== null)) {
+        state.preferCli = cliId !== null;
+        state.nextAt = state.pause = state.preferCli ? state.cliPause : state.anonymousPause;
+    }
     // A new OS boot starts a new continuous-offline window. This opaque
     // comparison is local only. It cannot clear a confirmed red condition.
     state.boot = Math.floor((Date.now() - os.uptime() * 1000) / 1000);
@@ -82,7 +94,33 @@ async function poll(previous, { repository, branch, now = Date.now(), online = t
         return finish(state, now);
     }
 
-    const api = github({ repository, branch, now, fetch });
+    const api = github({ repository, branch, now, fetch, cliId, anonymousPause: state.anonymousPause });
+    const verified = await checkSources(api, state, now);
+    if (verified) {
+        const reference = state.scheduledAt ?? state.absentSince;
+        state.checkedAt = now;
+        state.failures = 0;
+        state.failedSince = null;
+        state.nextAt = Math.min(now + hour, state.stopped ? Infinity : reference + day + 1);
+    } else {
+        state.failedSince ??= now;
+        state.failures = Math.min(8, state.failures + 1);
+        state.nextAt = now + Math.min(hour, 60000 * 2 ** (state.failures - 1));
+    }
+    state.via = api.via;
+    if (api.via === 'github-cli') state.cliPause = api.pause;
+    else state.anonymousPause = api.pause;
+    state.pause = api.pause;
+    state.nextAt = Math.max(state.nextAt, state.pause);
+    return finish(state, now);
+}
+
+async function checkSources(api, state, now) {
+    try {
+        await api.start();
+    } catch {
+        return false;
+    }
     let verified = true;
     try {
         const sync = await api.workflow('sync', state.sync);
@@ -115,20 +153,7 @@ async function poll(previous, { repository, branch, now = Date.now(), online = t
             verified = false;
         }
     }
-    if (verified) {
-        const reference = state.scheduledAt ?? state.absentSince;
-        state.checkedAt = now;
-        state.failures = 0;
-        state.failedSince = null;
-        state.nextAt = Math.min(now + hour, state.stopped ? Infinity : reference + day + 1);
-    } else {
-        state.failedSince ??= now;
-        state.failures = Math.min(8, state.failures + 1);
-        state.nextAt = now + Math.min(hour, 60000 * 2 ** (state.failures - 1));
-    }
-    state.pause = api.pause;
-    state.nextAt = Math.max(state.nextAt, state.pause);
-    return finish(state, now);
+    return verified;
 }
 
 module.exports = { poll };
