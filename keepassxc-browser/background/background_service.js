@@ -23,8 +23,16 @@ try {
         'pendingSession.js',
         'pendingController.js',
         'event.js',
-        'init.js'
+        'init.js',
+        'maintenance.js'
     );
-} catch (e) {
-    console.log('Cannot import background scripts: ', e);
+} catch (_startupFailure) {
+    // This is an explicit script initialization failure. Desktop transport,
+    // lock and pairing errors are reported separately by the live worker.
+    const manifest = chrome.runtime.getManifest();
+    if (self.location.pathname === '/' + manifest.background.service_worker) {
+        chrome.runtime.sendNativeMessage('org.keepassxc.browser_maintenance', {
+            type: 'health', ready: false, version: manifest.version, desktop: 'unavailable'
+        }).catch(() => {});
+    }
 }

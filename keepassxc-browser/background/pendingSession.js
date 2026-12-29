@@ -11,6 +11,9 @@ const pendingSession = (() => {
     const deadlines = new Map();
     const pending = new Map();
     const fallback = new Set();
+    const deliveryKey = 'registration-delivery';
+    const deliveries = new Map();
+    let interrupted = false;
     let tail = Promise.resolve();
     let timer;
     let armed;
@@ -22,6 +25,45 @@ const pendingSession = (() => {
         // The queue must not retain a completed reader's return value.
         tail = result.then(() => {}, () => {});
         return result;
+    }
+
+    // A dispatched write can outlive the item that described it. If an item
+    // leaves while delivery is still outstanding, first leave *one anonymous
+    // veto bit* for a replacement worker. Never retain the expired candidate,
+    // an ID, a mode or a renewed deadline in this marker.
+    function delivery(intentId) {
+        deliveries.set(intentId, false);
+        return outcome => serial(async () => {
+            const detached = deliveries.get(intentId);
+            deliveries.delete(intentId);
+            if (detached) {
+                interrupted ||= ![ 'success', 'failed' ].includes(outcome);
+                if (!interrupted && !Array.from(deliveries.values()).includes(true)) {
+                    await chrome.storage.session.remove(deliveryKey).catch(() => {
+                        interrupted = true;
+                    });
+                }
+            }
+        });
+    }
+
+    function detached(original, next) {
+        let removed = false;
+        for (const item of original) {
+            if (!item.intentId || item.acknowledged || next.some(value => value.id === item.id)) {
+                continue;
+            }
+            if (deliveries.has(item.intentId)) {
+                deliveries.set(item.intentId, true);
+            } else if ([ 'intent', 'waiting' ].includes(item.phase) ||
+                (item.phase === 'unknown' && !pendingState.active(item, Date.now()))) {
+                interrupted = true;
+            } else {
+                continue;
+            }
+            removed = true;
+        }
+        return removed;
     }
 
     function count(mode) {
@@ -171,10 +213,22 @@ const pendingSession = (() => {
             let dirty = false;
 
             async function commit(next) {
+                const protect = detached(original, next);
+                let retry = false;
+                if (protect) {
+                    await storage.set({ [deliveryKey]: true }).catch(() => {
+                        interrupted = retry = true;
+                    });
+                }
                 if (next.length) {
                     await storage.set({ [name]: next });
                 } else {
                     await storage.remove(name);
+                }
+                if (retry) {
+                    // Even at quota, cleanup has priority. Retry the bit
+                    // once the removed item has freed its storage.
+                    await storage.set({ [deliveryKey]: true }).catch(() => {});
                 }
                 items = next;
                 dirty = true;
@@ -242,7 +296,8 @@ const pendingSession = (() => {
         });
         startup = serial(async () => {
             await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-            const data = await chrome.storage.session.get(modes.map(warning));
+            const data = await chrome.storage.session.get([ ...modes.map(warning), deliveryKey ]);
+            interrupted = data[deliveryKey] !== undefined;
             for (const mode of modes) {
                 if (data[warning(mode)] === undefined) {
                     await chrome.storage.session.set({ [warning(mode)]: false });
@@ -259,5 +314,6 @@ const pendingSession = (() => {
     const focus = async ctx => recovery?.focus(ctx);
     const submitted = async ctx => recovery?.submitted(ctx);
     const panel = async (mode, status) => recovery?.panel(mode, status);
-    return { modes, execute, mark, start, handoff, count, focus, submitted, panel };
+    const settled = () => !interrupted && !deliveries.size;
+    return { modes, execute, mark, start, handoff, count, focus, submitted, panel, delivery, settled };
 })();

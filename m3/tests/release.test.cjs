@@ -178,14 +178,15 @@ test('AC-033 execute the workflow CODEOWNERS check before dependencies or projec
         cwd, env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin' }
     }).status;
     assert.equal(run(), 1);
-    const valid = '/.github/ @org/reviewers\n/m3/ @maintainer\n';
+    const valid = '/.github/ @org/reviewers\n/m3/ @maintainer\n/m4/ @maintainer\n';
     for (const text of [valid, '* @other\n' + valid + '\n # ignored\n',
-        ' \t/m3/\t@first @org/team-2\r\n# note\r\n/.github/ @user_name\r\n\r\n']) {
+        ' \t/m3/\t@first @org/team-2\r\n# note\r\n/.github/ @user_name\r\n/m4/ @org/team\r\n\r\n']) {
         fs.writeFileSync(file, text);
         assert.equal(run(), 0);
     }
     for (const text of ['', valid + '* @other\n', valid + '/m3/file @other\n', valid + '/.github/ @other\n/m3/* @other',
         '/m3/ @one\n/m3/ @two', '/.github/ @team\n/m3/', valid.replace('/.github/', '/.github/*'),
+        valid.replace('/m4/ @maintainer\n', ''), valid + '/m4/tests/ @other\n', valid.replace('/m4/', '/m4/*'),
         valid.replace('@maintainer', '@'), valid.replace('@maintainer', '@user @org/team/extra'),
         valid.replace('@maintainer', 'user'), valid.replace('@maintainer', '@user !bad')]) {
         fs.writeFileSync(file, text);
@@ -362,6 +363,72 @@ test('AC-033 independently check signed workflow, source inclusion, counts and p
         fs.writeFileSync(path.join(bundle, 'proof.sig'), crypto.sign(null, bytes, privateKey));
         fs.writeFileSync(trust, JSON.stringify(anchor) + '\n');
         assert.throws(() => verify(bundle, trust, sha(fs.readFileSync(trust)), 0));
+    }
+});
+
+test('AC-036/039 verified fixture series preserves every signed candidate byte and unchanged source roots', async t => {
+    // Isolate the producer/consumer boundary. The M3 controller below still
+    // uses the synthetic check receipts from this file, never a real release.
+    const input = fixture(repo => {
+        for (const folder of [ '.github', 'm3', 'm4' ]) {
+            fs.mkdirSync(path.join(repo, folder));
+            fs.writeFileSync(path.join(repo, folder, 'README.md'), 'fixture\n');
+        }
+        fs.cpSync(path.join(root, 'keepassxc-browser'), path.join(repo, 'keepassxc-browser'), { recursive: true });
+    });
+    stub(t, null, input);
+    const releases = require('../../m4/engine/releases.cjs');
+    const { generate, verified } = require('../../m4/integration/fixtures.cjs');
+    const { canonical, validate, jsDigest } = require('../release/worker.cjs');
+    const output = fresh(), test = fresh();
+    const result = await rehearse(output);
+    const [bundle, anchor] = locations(output);
+    const args = [bundle, anchor, result.anchorSha256, '0'];
+    const info = generate('--verified', ...args, test);
+    assert.deepEqual(load(path.join(test, 'summary.json')), info);
+    assert.equal(info.candidateOrigin, 'verified-m3-rehearsal');
+    assert.equal(info.candidate.serial, result.serial);
+    assert.equal(info.candidate.anchorSha256, result.anchorSha256);
+    assert.equal(info.candidate.archiveSha256, result.archiveSha256);
+    assert.equal(info.seed.serial, result.serial - 1);
+    assert.equal(info.fault.serial, result.serial + 1);
+    for (const name of ['trust/anchor.json', 'bundle/extension.zip', 'bundle/proof.json', 'bundle/proof.sig']) {
+        assert.ok(fs.readFileSync(path.join(output, name)).equals(fs.readFileSync(path.join(test, 'candidate', name))));
+    }
+    const state = { root: fresh(), floor: 0, pins: {}, quarantined: [] };
+    const original = load(path.join(bundle, 'proof.json'));
+    const siblings = proof => proof.git.root.filter(([, name]) =>
+        name !== 'keepassxc-browser' && name !== 'M4-REGRESSION-ONLY');
+    const originalFiles = unzip(fs.readFileSync(path.join(bundle, 'extension.zip')));
+    const entries = new Set();
+    for (const name of ['seed', 'candidate', 'fault']) {
+        const [dir, trust] = locations(path.join(test, name));
+        const proof = load(path.join(dir, 'proof.json'));
+        assert.deepEqual(siblings(proof), siblings(original));
+        assert.equal(proof.git.root.some(row => row[1] === 'M4-REGRESSION-ONLY'), name !== 'candidate');
+        const zip = unzip(fs.readFileSync(path.join(dir, 'extension.zip')));
+        const manifest = JSON.parse(zip.get('manifest.json').data);
+        validate(zip, manifest, jsDigest(originalFiles));
+        entries.add(manifest.background.service_worker);
+        assert.ok(zip.get(canonical).data.equals(originalFiles.get(canonical).data));
+        assert.equal(zip.get('background/init.js').data.equals(originalFiles.get('background/init.js').data),
+            name !== 'fault');
+        releases.trust(state, trust, info[name].anchorSha256);
+        releases.receive(state, dir);
+        assert.deepEqual(state.pending.sensitive, []);
+        assert.equal(state.pending.reviewKey, null);
+        // Compare against the preceding artifact without claiming a switch,
+        // a health receipt or a real device installation.
+        state.current = state.pending.item;
+        state.floor = state.current.serial;
+        state.pending = null;
+        if (name !== 'candidate') assert.throws(() => verified(dir, trust, info[name].anchorSha256, '0'));
+    }
+    assert.equal(entries.size, 3);
+    for (const bad of [[bundle, anchor, '0'.repeat(64), '0'], [bundle, anchor, result.anchorSha256, String(result.serial)]]) {
+        const out = fresh();
+        assert.throws(() => generate('--verified', ...bad, out));
+        assert.deepEqual(fs.readdirSync(out), []);
     }
 });
 

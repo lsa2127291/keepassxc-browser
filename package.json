@@ -26,8 +26,12 @@
     "test:m2:lifecycle": "node m2/lifecycle.cjs",
     "test:m2:integration": "node m2/integration.cjs",
     "test:m3": "node --test m3/tests/*.test.cjs",
+    "test:m4": "node --test m4/tests/*.test.cjs",
+    "test:m4:integration": "node m4/integration.cjs",
+    "m4:fixtures": "node m4/integration/fixtures.cjs",
     "m3:rehearse": "node m3/release.cjs",
     "m3:verify": "node m3/verify.cjs",
+    "m3:worker": "node m3/release/worker.cjs",
     "test:chrome": "node m1/chrome.cjs",
     "test:privacy": "node m1/privacy.cjs",
     "test:upstream-control": "node m1/compare.cjs"

@@ -3,14 +3,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isDeepStrictEqual: same } = require('node:util');
-const { LAB, approval, assertEvidence, assertRuns, check, positive, receipt, reviewKey, source } = require('./gate/policy.cjs');
+const { LAB, approval, assertEvidence, assertRuns, check, positive, reviewKey, source } = require('./gate/policy.cjs');
 const { ROOT, git, labRepo, importRepo, trial, compare, markLabOnce, verifyTrial } = require('./gate/tree.cjs');
 const { runCandidate } = require('./gate/runner.cjs');
-const { exercise } = require('./gate/upgrade.cjs');
 
 const WORKFLOW = '.github/workflows/m3-gate.yml';
 const SCHEDULE = '47 */6 * * *';
-const stop = 'BLOCKED: production merge and release disabled, M4 device upgrade protection unavailable';
+const stop = 'BLOCKED: incomplete sync checks. Production merge and release disabled.';
 
 async function rehearse({ out }) {
     check(path.isAbsolute(out) && fs.lstatSync(out).isDirectory() && !fs.readdirSync(out).length, 'empty absolute lab directory required');
@@ -23,7 +22,6 @@ async function rehearse({ out }) {
     check(!comparison.sensitive.length, 'unexpected lab sensitivity');
     evidence.approval = null;
     const { archive, checks } = runCandidate(out, comparison, evidence, true);
-    checks.push(receipt(evidence, 'upgrade-lab', exercise(out, archive, evidence.archiveSha256)));
     evidence.checks = checks;
     assertEvidence(evidence);
     markLabOnce(repo, evidence);
@@ -75,12 +73,11 @@ async function live(env, api, number, resolvePull) {
         assertRuns({ ...e, checks });
         verifyTrial(repo, e);
         check(same(pull, await resolve()) && same(e.approval, await review()), 'PR or approval changed, retest');
-        console.log(JSON.stringify({ number, ...e, checks, upgrade: 'missing', merge: 'disabled', release: 'disabled' }));
+        // Read-only diagnostics. No eligibility ref, merge API, installation or publishing authority.
+        console.log(JSON.stringify({ number, ...e, checks, upgrade: 'passed', merge: 'disabled', release: 'disabled' }));
     } finally {
         fs.rmSync(out, { recursive: true, force: true });
     }
-    // This path has no call to markLabOnce, update-ref, a write API or a release workflow.
-    throw new Error(stop);
 }
 
 async function checkPulls(env) {
@@ -90,17 +87,19 @@ async function checkPulls(env) {
     const numbers = await plan(env, api);
     check(git(ROOT, 'rev-parse', 'HEAD') === env.GITHUB_SHA, 'controller checkout drift');
     if (!numbers.length) return console.log('No open sync PR. No eligibility granted.');
+    let blocked = false;
     for (const n of numbers) {
         try {
             await live(env, api, n, resolvePull);
         } catch (error) {
+            blocked = true;
             // Never forward candidate output or untrusted server messages to Actions.
             const reason = (error.constructor === Error || error instanceof SyncError) && /^[A-Za-z0-9 ,:.-]{1,120}$/.test(error.message) ?
                 error.message : 'gate failed';
             console.error(JSON.stringify({ number: n, blocked: reason }));
         }
     }
-    throw new Error(stop);
+    if (blocked) throw new Error(stop);
 }
 
 module.exports = { rehearse, assertEvidence, plan };

@@ -12,6 +12,22 @@ const rows = names.map((stage, i) => JSON.stringify({ stage, pass: true, errors:
     submissions: [ 2, 1, 1, 1, 4, 7, 2, 2, 6, 0, 1, 1, 1 ][i], writes: [ 1, 2, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0 ][i] }));
 const fail = stage => JSON.stringify({ stage, pass: false });
 
+test('AC-039 • only fixed M4 failure stages and bounded counters leave the runner', () => {
+    const { diagnostic, results } = require('../gate/upgrade.cjs');
+    const row = { stage: 'regular-submissions', pass: false, operation: 'session-count',
+        attempt: 5, posts: 5, rows: 4, warnings: 0, errors: -1, invalid: 20000, leaks: 'one',
+        detail: 'private input', allowed: true, held: 1.5 };
+    const line = JSON.stringify(row);
+    assert.deepEqual(diagnostic('untrusted text\n' + line + '\n'), { stage: row.stage, operation: row.operation,
+        attempt: 5, posts: 5, rows: 4, warnings: 0 });
+    assert.deepEqual(diagnostic(JSON.stringify({ stage: 'timeout', pass: false, operation: row.detail })),
+        { stage: 'timeout', operation: 'unknown' });
+    for (const text of [ '', line + '\n' + line, '{', fail(row.detail), JSON.stringify({ ...row, pass: true }) ]) {
+        assert.deepEqual(diagnostic(text), { stage: 'unknown' });
+    }
+    assert.throws(() => results('{"version":"x","version":"y"}\n', {}), /ambiguous/);
+});
+
 test('AC-032 • only count verified consecutive groups, with a finite integration failure vocabulary', () => {
     const phases = [ 'updates-two-namesakes', 'correction-new-consent', 'blocked-read-only', 'readback-send',
         'withdrawal-discard', 'ordering-first-record', 'privacy-relock', 'privacy-private-projection',

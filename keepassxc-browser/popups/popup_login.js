@@ -10,7 +10,7 @@
         return [];
     }
 
-    const logins = await getLoginData();
+    const logins = await getLoginData(false, tab);
     if (document.getElementById('recovery').dataset.revoked) {
         return;
     }

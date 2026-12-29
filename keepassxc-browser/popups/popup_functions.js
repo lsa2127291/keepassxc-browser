@@ -37,14 +37,14 @@ async function initColorTheme() {
     document.documentElement.setAttribute('data-bs-theme', theme);
 }
 
-async function getLoginData(useBasicAuth = false) {
-    const tab = await getCurrentTab();
+async function getLoginData(useBasicAuth = false, tab) {
     if (!tab) {
         return [];
     }
 
     const logins = await browser.runtime.sendMessage({
         action: 'get_login_list',
+        tabId: tab.id,
         args: useBasicAuth
     });
 

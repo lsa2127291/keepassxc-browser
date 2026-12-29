@@ -7,6 +7,10 @@ _called.retrieveCredentials = false;
 
 // Wrapper
 const sendMessage = async function(action, args) {
+    if (globalThis.kpxcStartupRead && (action === 'load_settings' || action === 'is_firefox' ||
+        (action === 'get_status' && Array.isArray(args) && args.length === 1 && args[0] === true))) {
+        return globalThis.kpxcStartupRead(action);
+    }
     return await browser.runtime.sendMessage({ action: action, args: args });
 };
 

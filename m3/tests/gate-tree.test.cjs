@@ -7,7 +7,6 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { ROOT, git, env, labRepo, trial, compare, materialize, inspect, markLabOnce } = require('../gate/tree.cjs');
 const { receipt, suites } = require('../gate/policy.cjs');
-const { exercise } = require('../gate/upgrade.cjs');
 const { rehearse } = require('../gate.cjs');
 
 function temp(t) {
@@ -20,6 +19,29 @@ test('AC-032 • the preflight proxy can execute and exchange data on a private 
     const dir = fs.mkdtempSync('/tmp/m3-net-');
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     await require('../gate/preflight.cjs').probeSockets(dir);
+});
+
+test('AC-032 • Mac observation is built from the protected source only and never trusts an embedded executable', t => {
+    const { compileObserver } = require('../gate/runner.cjs');
+    const dir = temp(t), source = 'm4/engine/mac.c', binary = path.join(dir, 'm4/engine/mac-observe');
+    const file = path.join(dir, source);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'changed\n');
+    assert.throws(() => compileObserver(dir, assert.fail), /untrusted Mac observer/);
+    fs.copyFileSync(path.join(ROOT, source), file);
+    // Verify the exact invocation here. The real build runs in the macOS
+    // sandbox for each of the two M4 commands.
+    compileObserver(dir, (program, args) => {
+        assert.equal(program, '/usr/bin/clang');
+        assert.deepEqual(args, [ '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', source, '-o', binary ]);
+        fs.writeFileSync(binary, 'test output only', { mode: 0o700 });
+    });
+    assert.throws(() => compileObserver(dir, assert.fail), /untrusted Mac observer/);
+    fs.unlinkSync(binary);
+    fs.symlinkSync(path.join(dir, 'missing'), binary);
+    assert.throws(() => compileObserver(dir, assert.fail), /untrusted Mac observer/);
+    assert.throws(() => require('../gate/upgrade.cjs').testInputs(new Map([ [ 'm4/engine/mac-observe', {} ] ])),
+        /prebuilt Mac observer/);
 });
 
 test('AC-032 • real conflicting histories never create an eligible ref', t => {
@@ -41,7 +63,7 @@ test('AC-032 • real conflicting histories never create an eligible ref', t => 
     assert.equal(git(repo, 'for-each-ref', 'refs/m3-lab/eligible'), '');
 });
 
-test('AC-032 • real trial, clean archive, simulated upgrade, atomic drift rejection and one grant only', t => {
+test('AC-032 • real trial, clean archive, M4 inputs, atomic drift rejection and one grant only', t => {
     const out = temp(t);
     const { repo, pull } = labRepo(out);
     const e = trial(repo, pull);
@@ -52,6 +74,9 @@ test('AC-032 • real trial, clean archive, simulated upgrade, atomic drift reje
     assert.equal(git(repo, 'rev-parse', e.commit + '^{tree}'), e.tree);
     assert.equal(git(repo, 'rev-parse', 'master'), e.base);
     assert.ok(comparison.merged.has('m3/gate.cjs'));
+    for (const p of [ 'm4/integration.cjs', 'm4/integration/fixtures.cjs', 'm4/host.cjs', 'm4/updater.cjs',
+        'm4/observer.cjs', 'm4/observer/toolbar.cjs', 'm4/tests/updater-lab.cjs', 'm4/engine/mac.c',
+        'keepassxc-browser/background/maintenance.js' ]) assert.ok(comparison.merged.has(p), p);
     assert.ok(comparison.merged.has('keepassxc-browser/background/credentials.js'));
     assert.ok(![ ...comparison.merged.keys() ].some(k => /node_modules|\.zip$|\.kdbx$|(^|\/)\.git\//.test(k)));
     const src = path.join(out, 'src');
@@ -62,8 +87,22 @@ test('AC-032 • real trial, clean archive, simulated upgrade, atomic drift reje
     run(process.execPath, [ 'build.js', '--skip-translations' ], src);
     const zip = path.join(out, 'keepassxc-browser_' + pull.version + '_chromium.zip');
     Object.assign(e, inspect(zip, comparison, e.version), { approval: null });
-    assert.equal(exercise(out, zip, e.archiveSha256), 4);
-    assert.throws(() => exercise(out, zip, 'e'.repeat(64)));
+    const plan = temp(t);
+    const { propose, validate, versioned } = require('../release/worker.cjs');
+    const files = require('../release/archive.cjs').unzip(fs.readFileSync(zip));
+    const previous = JSON.parse(files.get('manifest.json').data);
+    const proposal = propose(zip, plan);
+    const entry = versioned(files, previous);
+    assert.equal(proposal.worker, entry.path);
+    const prepared = JSON.parse(fs.readFileSync(path.join(plan, 'keepassxc-browser/manifest.json')));
+    assert.deepEqual(prepared, { ...previous, background: { ...previous.background, service_worker: entry.path } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(plan, 'dist/manifest_chromium.json'))), prepared);
+    const script = fs.readFileSync(path.join(plan, 'keepassxc-browser', entry.path));
+    assert.ok(script.equals(entry.data));
+    files.set(entry.path, { data: script });
+    validate(files, prepared);
+    assert.throws(() => propose(zip, plan), /empty external/);
+    assert.deepEqual(inspect(zip, comparison, e.version).archiveSha256, e.archiveSha256);
     assert.throws(() => inspect(zip, comparison, '99.0'), /drift/);
     const ext = path.join(src, 'keepassxc-browser');
     const file = path.join(ext, 'manifest.json');

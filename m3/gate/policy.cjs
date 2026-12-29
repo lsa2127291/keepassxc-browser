@@ -106,7 +106,7 @@ function approval(e, number, reviewer, reviews) {
 
 const suites = Object.freeze({
     build: 1, lint: 1, upstream: 22, m1: 62, m2: 114,
-    chrome: 60, privacy: 2, forms: 30, integration: 13, 'upgrade-lab': 4
+    chrome: 60, privacy: 2, forms: 30, integration: 13, m4: 53, upgrade: 7
 });
 function receipt(e, name, passed, skipped = 0) {
     const result = { name, status: 'passed', passed, skipped };
@@ -114,9 +114,9 @@ function receipt(e, name, passed, skipped = 0) {
     return { ...result, binding };
 }
 
-function assertRuns(e, lab = false) {
+function assertRuns(e) {
     check(typeof e.archiveSha256 === 'string' && DIGEST.test(e.archiveSha256), 'missing archive digest');
-    const expected = Object.entries(suites).filter(([ name ]) => lab || name !== 'upgrade-lab');
+    const expected = Object.entries(suites);
     check(Array.isArray(e.checks) && e.checks.length === expected.length, 'required checks missing');
     expected.forEach(([ name, count ], i) => {
         const r = e.checks[i];
@@ -136,7 +136,7 @@ function assertEvidence(e) {
         e.sensitive.every(c => CATEGORIES.includes(c)), 'unknown sensitivity');
     // The lab has exactly one ordinary change, no review authority and no real device check.
     check(e.sensitive.length === 0 && e.approval === null, 'lab cannot supply a human review');
-    assertRuns(e, true);
+    assertRuns(e);
 }
 
 module.exports = { LAB, approval, assertEvidence, assertRuns, check, classify, hash, lintConfig, positive, receipt, reviewKey, source, suites };

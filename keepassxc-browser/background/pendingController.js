@@ -13,6 +13,43 @@ const pendingController = (() => {
     const fingerprint = hash => hash.slice(0, 12);
     const notify = (name, ...args) => Promise.resolve().then(() => pendingSession[name]?.(...args)).catch(() => {});
 
+    // C-008. Observers get a boolean only. Re-read the existence of both
+    // modes' storage keys (including the original banner and split logins),
+    // never their values. A new event invalidates an unfinished read.
+    let observer;
+    let revision = 0;
+    let receiving = 0;
+    let restored = false;
+    function changed() {
+        ++revision;
+        observer?.change();
+    }
+
+    async function permission() {
+        if (!restored || receiving || sending.size || !pendingSession.settled() || stepDeadlines.size) {
+            return false;
+        }
+        const before = revision;
+        try {
+            const keys = pendingSession.modes.flatMap(mode => [ 'registration.' + mode, 'registration-steps.' + mode ]);
+            const bytes = await chrome.storage.session.getBytesInUse(keys);
+            return bytes === 0 && before === revision;
+        } catch (_unavailable) {
+            return false;
+        }
+    }
+
+    function observe(adapter) {
+        observer = adapter;
+        return { ready, permission, publish(view) {
+            for (const panel of panels) {
+                if (panel.documentId) {
+                    panel.send({ event: 'maintenance', view });
+                }
+            }
+        } };
+    }
+
     // Steps are not candidates and must never appear in counts or reminders.
     // Serialize their own session keys with the candidate that consumes them.
     const stepAlarm = 'credential-step-expiry';
@@ -48,6 +85,7 @@ const pendingController = (() => {
         const original = (await storage.get([ key ]))[key] || [];
         const { steps: next, username } = change(original, Date.now());
         async function store(records) {
+            const wasEmpty = !stepDeadlines.size;
             if (records.length) {
                 if (records.length !== original.length || records.some((step, i) => step !== original[i])) {
                     await storage.set({ [key]: records });
@@ -60,6 +98,9 @@ const pendingController = (() => {
                 stepDeadlines.delete(mode);
             }
             await scheduleSteps();
+            if (wasEmpty !== !stepDeadlines.size) {
+                changed();
+            }
         }
         try {
             await store(next);
@@ -93,6 +134,7 @@ const pendingController = (() => {
 
     function invalidate(mode, result, liveBanners) {
         if (liveBanners) {
+            changed();
             for (const [ key, entry ] of banners) {
                 if (entry.ctx.mode === mode && !liveBanners.has(entry.id)) {
                     banners.delete(key);
@@ -277,7 +319,22 @@ const pendingController = (() => {
         return { ok: false };
     }
 
-    async function message({ action, args }, sender) {
+    // Take the veto before the first await, including a cold worker and the
+    // offscreen document's asynchronous identity check. Never wait for an
+    // updater response on a submission or a write.
+    function message(request, sender) {
+        if (![ 'pending_relay', 'pending_submit', 'pending_step', 'pending_error' ].includes(request.action)) {
+            return dispatch(request, sender);
+        }
+        ++receiving;
+        changed();
+        return dispatch(request, sender).finally(() => {
+            --receiving;
+            changed();
+        });
+    }
+
+    async function dispatch({ action, args }, sender) {
         await ready;
         if (action === 'pending_relay') {
             const url = chrome.runtime.getURL('offscreen/offscreen.html');
@@ -291,7 +348,7 @@ const pendingController = (() => {
             if (!offscreen || (sender.documentId && sender.documentId !== offscreen.documentId)) {
                 return { ignored: true };
             }
-            return message(args, args.sender);
+            return dispatch(args, args.sender);
         }
         if (action === 'pending_frame_policy') {
             // This is a read-only hint for the current document, never a
@@ -351,6 +408,7 @@ const pendingController = (() => {
     async function authorize(mode, grant, live, check = async () => true) {
         const operation = { mode, id: grant.id, rev: grant.rev, canceled: false };
         sending.add(operation);
+        changed();
         try {
             const proof = await pendingHost.query(grant.origin);
             const valid = () => live() && !operation.canceled && pendingHost.isCurrent(proof);
@@ -396,11 +454,20 @@ const pendingController = (() => {
             });
         } finally {
             sending.delete(operation);
+            changed();
         }
     }
 
     function watchReceipt(response, mode, id, intentId) {
-        response.catch(() => 'unknown').then(outcome => finish(mode, id, intentId, outcome)).catch(() => invalidate(mode));
+        // The handoff can outlive the candidate, even after discard/expiry.
+        const settle = pendingSession.delivery(intentId);
+        response.catch(() => 'unknown').then(async outcome => {
+            try {
+                await finish(mode, id, intentId, outcome);
+            } finally {
+                await settle(outcome);
+            }
+        }).catch(() => invalidate(mode)).finally(changed);
     }
 
     async function finish(mode, id, intentId, outcome) {
@@ -648,6 +715,9 @@ const pendingController = (() => {
             return;
         }
         const mode = panel.mode;
+        if (action === 'open' && observer) {
+            panel.send({ event: 'maintenance', view: observer.open() });
+        }
         if (targets.length) {
             // A withdrawal may itself invalidate the originating view when
             // its exact, unsent intent rolls back. Permit only that revision.
@@ -810,6 +880,10 @@ const pendingController = (() => {
             }
         });
         ready = Promise.all([ initialized, pendingSession.start(invalidate, initialized) ]).then(() => sweepSteps(true));
+        ready.then(() => {
+            restored = true;
+            changed();
+        }).catch(() => {});
         chrome.runtime.onConnect.addListener(connect);
         chrome.tabs.onRemoved.addListener(tabId => release({ tabId }));
         chrome.webNavigation.onCommitted.addListener(release);
@@ -827,5 +901,5 @@ const pendingController = (() => {
         });
     }
 
-    return { start, message };
+    return { start, message, observe };
 })();

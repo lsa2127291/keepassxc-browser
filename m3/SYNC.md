@@ -1,12 +1,12 @@
 # M3 官方稳定版跟踪
 
-对应 §4.2 第 2、3 项、T-016、SPEC-029/030 和 AC-031/032 的来源核验部分。默认关闭。启用后仅在指定的公开 GitHub.com Fork 建同步 PR。没有合并、批准、发布、设备安装或自动修复入口。试合并、敏感审核和回归由独立只读门禁负责。
+对应 §4.2 第 2、3 项、T-016、SPEC-029/030 和 AC-031/032 的来源核验部分。默认关闭。启用后仅在指定的公开 GitHub.com Fork 建同步 PR。没有合并、批准、发布、设备安装或自动修复入口。试合并、敏感审核和回归由[独立只读门禁](GATE.md)负责。M4 契约和实包升级保护是同步必需检查，任一缺失都阻断。演练包签名工作流也会在运行项目代码前核对相同的三条 CODEOWNERS 规则。
 
 ## 启用前
 
 1. **另行准备可公开的直接 Fork。** 上游固定为 [keepassxreboot/keepassxc-browser](https://github.com/keepassxreboot/keepassxc-browser)，仓库 ID 为 `115543662`。核对 Fork 的 `parent`、`source`、完整仓库名和数字 ID，禁止把个人配置、浏览历史、凭据、密钥、密码库或本地测试输出带入公开历史。
 2. **保留真实祖先。** 最初的本地工程以独立根提交导入，缺少 [1.10.5.1](https://github.com/keepassxreboot/keepassxc-browser/releases/tag/1.10.5.1) 的官方提交 `5edba08b02333664b4282f2230d01b7a5316f23b`。部署时在另行准备的 Fork 从该提交开始重放已审定的定制差异，复核最终树并重跑回归。默认分支和未来候选都必须继承该提交。可用 `git merge-base --is-ancestor 5edba08b02333664b4282f2230d01b7a5316f23b HEAD` 复核。仅复制文件、添加远端或改版本号无法建立祖先关系。脚本不会改写历史或合并无关历史。
-3. **设置保护。** 在默认分支启用 [分支规则集](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)，禁止删除和强推，要求 PR、代码所有者批准及新提交撤销旧批准。默认分支的 `.github/CODEOWNERS` 最后两条有效规则须分别覆盖 `/.github/` 和 `/m3/`，每行列出有写权限的可信用户或团队，如 `/.github/ @org/reviewers`。核验人不能由候选自行指定。脚本检查生效的规则、CODEOWNERS 内容和 GitHub 报错，不接受只有经典分支保护或评估模式的规则。对 `m3/upstream-*` 启用禁止更新、禁止删除规则，允许首次创建。禁止给非可信主体任何绕过权限。
+3. **设置保护。** 在默认分支启用 [分支规则集](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)，禁止删除和强推，要求 PR、代码所有者批准及新提交撤销旧批准。默认分支的 `.github/CODEOWNERS` 最后三条有效规则须分别覆盖 `/.github/`、`/m3/` 和 `/m4/`，每行列出有写权限的可信用户或团队，如 `/.github/ @org/reviewers`。核验人不能由候选自行指定。脚本检查生效的规则、CODEOWNERS 内容和 GitHub 报错，不接受只有经典分支保护或评估模式的规则。对 `m3/upstream-*` 启用禁止更新、禁止删除规则，允许首次创建。禁止给非可信主体任何绕过权限。
 4. **单独准备状态。** 在同一 Fork 的独立孤立分支 `m3/sync-state` 仅放根文件 `m3-sync.json`，预先禁止删除和强推，允许同步流程快进更新。下例须换成实际值，`id` 是数字。文件缺失、分支不受保护、身份不符或格式异常都会停止，不自动清空或重建。
 
 ```json
@@ -42,7 +42,7 @@
 
 [GitHub 的触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow) 限制 `GITHUB_TOKEN` 产生的事件。建单、重新打开或同步 PR 可能产生待批准的运行，不能依赖它自动执行门禁。由 [独立只读门禁](../.github/workflows/m3-gate.yml) 在默认分支手动指定 PR 编号或按其独立计划重检。未启动、跳过、待批或失败均不算通过。M3 不开生产自动合并和分发。
 
-[计划任务可能延迟、丢失或因公开仓库长期无活动而停用](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。M4 需独立检查公开的 `schedule` 运行、实际执行的发现作业和结果。仅有 `active`、手动运行、作业被跳过或发布页可访问都不能证明计划已执行。
+[计划任务可能延迟、丢失或因公开仓库长期无活动而停用](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。[M4 本机观察器](../m4/observer.cjs)独立检查公开的 `schedule` 运行、实际执行的发现作业和结果。仅有 `active`、手动运行、作业被跳过或发布页可访问都不能证明计划已执行。
 
 ## 数据与故障处理
 
