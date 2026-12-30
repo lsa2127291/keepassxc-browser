@@ -191,8 +191,9 @@ test('AC-006 errors, an explicit access denial and filtered results remain disti
 
 test('AC-007 mismatched port, foreign database, reference, duplicate UUID and malformed replies cannot prove a match', async () => {
     const peer = await fixture();
+    const reference = '{REF:P@I:' + crypto.randomUUID().replaceAll('-', '') + '}';
     for (const patch of [ { url: 'https://register.test' }, { url: 'http://register.test:9443' },
-        { hash: 'b' }, { reference: true }, { password: '{REF:P@I:0}' }, { uuid: '' }, { login: null } ]) {
+        { hash: 'b' }, { reference: true }, { password: reference }, { uuid: '' }, { login: null } ]) {
         peer.logins = e => e.reply({ count: 1, entries: [ { ...exact, ...patch } ] });
         assert.equal((await peer.api.query(origin)).status, 'uncertain');
     }
@@ -365,6 +366,41 @@ test('AC-014 synchronous last check rejects withdrawal, expiry, database and loc
 });
 
 test('AC-015 physically synchronous writes, out-of-order replies, missing attribution, and no replay after lost response', async () => {
+    for (const action of [ 'get-databasehash', 'test-associate' ]) {
+        for (const outcome of [ 'confirmed', 'late-read', 'lost', 'silent' ]) {
+            const dialog = await fixture();
+            dialog.logins = e => e.error(15);
+            const target = await dialog.api.query(origin);
+            let save;
+            dialog.save = e => { save = e; };
+            const writing = dialog.api.send(target, item);
+            dialog.pause = action;
+            const reading = dialog.api.status();
+            await new Promise(setImmediate);
+            const fire = ms => {
+                const pending = [...dialog.timers].filter(([, t]) => t.time === ms);
+                assert.equal(pending.length, 1);
+                const [[ id, timer ]] = pending;
+                dialog.timers.delete(id);
+                timer.callback();
+            };
+            fire(5000);
+            assert.equal(dialog.client.needsNewPort(), false);
+            assert.equal(dialog.pending.size, 2);
+            if (outcome === 'lost') dialog.ports[0].lost();
+            else if (outcome === 'confirmed') save.reply({ error: 'success' });
+            else fire(30000);
+            assert.equal(await writing, outcome === 'confirmed' ? 'success' : 'unknown');
+            await new Promise(setImmediate);
+            if (outcome === 'silent') fire(5000);
+            dialog.delayed.reply({});
+            const blocked = [ 'silent', 'lost' ].includes(outcome);
+            assert.equal((await reading).status, blocked ? 'disconnected' : 'ready');
+            assert.equal(dialog.client.needsNewPort(), outcome === 'silent');
+            assert.equal(dialog.writes(), 1);
+            assert.equal(dialog.pending.size + dialog.timers.size + dialog.logLeaks, 0);
+        }
+    }
     const peer = await fixture();
     peer.logins = e => e.error(15);
     const proof = await peer.api.query(origin);

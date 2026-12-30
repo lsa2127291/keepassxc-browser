@@ -126,6 +126,7 @@ class Popup {
         }, { item, ids, kind, origin: this.origin, fingerprint: this.fingerprint }));
     }
     async noWriteChoice() {
+        await wait(() => this.eval(() => !!document.querySelector('#recovery article')));
         check(await this.eval(() => {
             const scope = document.getElementById('recovery');
             return !!scope.querySelector('article') && !scope.querySelector('input[type=radio], .confirmation button') &&
@@ -1004,21 +1005,33 @@ async function waiting(run) {
     const ui = await resetReview(run, item, [ entry.uuid ]);
     item.expires = await run.deadline(item);
     host.outcome = 'pending';
+    const modal = Promise.withResolvers();
+    host.modal = modal.promise;
     await ui.select(entry.uuid);
     await ui.consent();
     const start = performance.now();
     await ui.button('确认更新');
     await ui.has('等待 KeePassXC 确认');
-    await ui.noWriteChoice();
+    await wait(() => host.blockedChecks === 1);
+    await ui.masked([ item.username, item.password, prior, entry.uuid ]);
+    check(await ui.eval(() => !document.querySelector('#recovery :is(input,button)')));
     await run.expected([ { ...item, phase: 'waiting' } ]);
     check(host.updates === 1 && host.writes === 1);
     mark('waiting-real-timeout');
     // Let the actual native timeout and the worker's own deadline race.
     // Never advance a clock, invoke a sweep or force a popup refresh here.
-    await expect.poll(() => ui.ui.visible('写入待核实'), {
-        timeout: 45000, intervals: [ 250, 500, 1000 ]
-    }).toBe(true);
-    check(performance.now() - start >= 30000);
+    try {
+        await expect.poll(() => ui.ui.visible('写入待核实'), {
+            timeout: 45000, intervals: [ 250, 500, 1000 ]
+        }).toBe(true);
+        run.stats.elapsedMs = Math.round(performance.now() - start);
+        check(performance.now() - start >= 30000 && host.blockedChecks === 1);
+        await ui.masked([ item.username, item.password, prior, entry.uuid ]);
+        check(await run.lab.eval(() => keepass.isConnected && !keepassClient.needsNewPort()));
+    } finally {
+        host.modal = null;
+        modal.resolve();
+    }
     await run.expected([ { ...item, phase: 'unknown' } ]);
     await ui.noWriteChoice();
     await ui.button('再核对');

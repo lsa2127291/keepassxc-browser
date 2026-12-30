@@ -23,7 +23,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { check } = require('../m3/release/archive.cjs');
 const { contains } = require('../m3/release/contract.cjs');
-const { identity, directory, device, create, read, transaction } = require('./engine/store.cjs');
+const { identity, directory, device, create, read, transaction, startWatch } = require('./engine/store.cjs');
 const { generate } = require('./engine/launcher.cjs');
 const activity = require('./engine/activity.cjs');
 const releases = require('./engine/releases.cjs');
@@ -195,7 +195,7 @@ async function observe(root, { online = connected(), fetch = globalThis.fetch, s
 }
 
 async function watch(root, { signal } = {}) {
-    const network = transaction(root, state => !!state.repository, true);
+    const network = startWatch(root);
     let previous, due = 0, request;
     while (!signal?.aborted) {
         const online = network && connected();

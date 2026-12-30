@@ -578,7 +578,11 @@ const pendingController = (() => {
             send({ status: 'empty' });
             return;
         }
-        send({ status: 'checking' });
+        // The desktop's modal dialog may block the very first status read.
+        // Show the committed phase immediately, without exposing a row,
+        // a target or an authorization before the fresh proof arrives.
+        send({ status: 'checking', waiting: list.some(item => item.phase === 'waiting'),
+            unknown: list.some(item => item.phase === 'unknown') });
         const proof = await pendingHost.status(options);
         if (!current()) {
             return;

@@ -4,7 +4,8 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: pause } = require('node:timers/promises');
-const { write, exists } = require('../../m4/engine/store.cjs');
+const { read, write, exists } = require('../../m4/engine/store.cjs');
+const { sha256, MAX_BYTES } = require('../../m3/release/archive.cjs');
 const { compareVersion } = require('../../m4/engine/releases.cjs');
 const { check, need, custom, token, bind, emit, until, within, Failure } = require('./kit.cjs');
 
@@ -28,6 +29,22 @@ function privateEnvironment(dir, qtDefault, source = process.env) {
     env.PATH = path.join(env.SystemRoot, 'System32') + ';' + env.SystemRoot;
     if (!qtDefault) env.QT_ACCESSIBILITY = '1';
     return env;
+}
+
+// KeePassXC 2.7.12 LegacyWindows ships a CLI that imports libreadline8.dll
+// without bundling it. Keep both signed distributions intact. Only the old
+// phase may use the separate, same-version Win64 CLI for KDBX creation/readback.
+function cliFor(run, bin) {
+    const separate = run.input.legacyCli && bin === run.bin;
+    const command = bind(path.join(separate ? run.input.legacyCli : bin, 'keepassxc-cli.exe'));
+    if (!separate) return command;
+    const gui = bind(path.join(bin, 'KeePassXC.exe'));
+    return () => {
+        need(sha256(read(gui(), MAX_BYTES)) === '4a10976ca28b07d3b1c526a64277920501cc618e013095135fe3bb6eadcf4b1b' &&
+            sha256(read(command(), MAX_BYTES)) === 'ff4feb13d6f9a0a910480073dcbad500718d63f107d58cd9184d0153dd30f1b0',
+        'legacy-distribution-pair');
+        return command();
+    };
 }
 
 class Desktop {
@@ -141,7 +158,7 @@ class Desktop {
         need(!this.child && !r.live.has('chrome'), 'desktop-overlap');
         this.bin = bin;
         this.gui = bind(path.join(bin, 'KeePassXC.exe'));
-        this.command = bind(path.join(bin, 'keepassxc-cli.exe'));
+        this.command = cliFor(r, bin);
         need(this.helper('idle') === 'OK', 'desktop-in-use');
         if (!this.verifiedFile) {
             r.at('create-private-vault');
@@ -192,7 +209,8 @@ class Desktop {
         await this.ensure(false);
         emit('desktop-started', { dedicatedConfig: true, onlyProcess: true, verifiedPipeOwner: true,
             originalProcessHandle: true, wmiImageAndArgs: proof === 'READY_FULL',
-            entriesAtStart: r.entry ? 1 : 0, upgrading: bin !== r.bin });
+            entriesAtStart: r.entry ? 1 : 0, upgrading: bin !== r.bin,
+            independentLegacyCli: Boolean(r.input.legacyCli && bin === r.bin) });
         if (r.input.probeOnly) {
             await pause(6500);
             await this.ensure(false);
@@ -276,4 +294,4 @@ class Desktop {
         need(this.clean && !this.earlyExit && result.code === 0, 'abnormal-desktop-supervisor-exit');
     }
 }
-module.exports = { Desktop, ini, privateEnvironment };
+module.exports = { Desktop, ini, privateEnvironment, cliFor };

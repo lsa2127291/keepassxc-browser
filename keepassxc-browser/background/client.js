@@ -145,7 +145,11 @@ keepassClient.postNow = function(request, timeout, valid = () => true) {
     if (!port || request.clientID !== keepass.clientID || !valid()) {
         throw new Error('Native request invalidated before dispatch');
     }
-    messageBuffer.set(nonce, { action, finish, unlocking: request.triggerUnlock === 'true' && action === kpActions.GET_DATABASE_HASH });
+    // Only a bounded, explicitly confirmed save can hold up a status read.
+    // Its completion signal carries no native reply or credential data.
+    const saveDone = action === kpActions.SET_LOGIN && timeout === 30000 ? result.then(() => {}) : null;
+    messageBuffer.set(nonce, { action, finish, saveDone,
+        unlocking: request.triggerUnlock === 'true' && action === kpActions.GET_DATABASE_HASH });
     try {
         if (port === keepassClient.webSocket) {
             port.send(JSON.stringify(request));
@@ -157,7 +161,7 @@ keepassClient.postNow = function(request, timeout, valid = () => true) {
         throw err;
     }
     if (timeout && messageBuffer.has(nonce)) {
-        timer = setTimeout(() => {
+        const expire = () => {
             // A delayed untagged error could otherwise resolve the next read.
             // Require a fresh connection before reusing the affected action.
             if (serialRead(action)) {
@@ -168,6 +172,25 @@ keepassClient.postNow = function(request, timeout, valid = () => true) {
                 keepassClient.invalidatePending?.();
             }
             finish(unavailable(action));
+        };
+        timer = setTimeout(() => {
+            // A modal KeePassXC update can stall the database probe issued by
+            // a popup refresh. Give that read one normal response window after
+            // the outstanding saves settle. Never extend a write or retry it.
+            if (timeout === 5000 && (action === kpActions.GET_DATABASE_HASH || action === kpActions.TEST_ASSOCIATE)) {
+                const saves = Array.from(messageBuffer.values(), entry => entry.saveDone).filter(Boolean);
+                if (saves.length) {
+                    Promise.all(saves).then(() => {
+                        // Real port loss (or an intervening reply) already
+                        // settled this request. Do not poison a new connection.
+                        if (messageBuffer.get(nonce)?.finish === finish) {
+                            timer = setTimeout(expire, timeout);
+                        }
+                    });
+                    return;
+                }
+            }
+            expire();
         }, timeout);
     }
     return result;

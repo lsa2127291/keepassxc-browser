@@ -139,7 +139,16 @@ async function createHost(tmpDir) {
                 else host.additions++;
             }
             if (locked) return fail(1);
-            if (action === 'get-databasehash') return reply();
+            if (action === 'get-databasehash') {
+                // A modal update may stall a subsequent database probe too.
+                if (host.modal && host.updates) {
+                    host.blockedChecks = (host.blockedChecks || 0) + 1;
+                    return host.modal.then(() => {
+                        if (!socket.destroyed) reply();
+                    });
+                }
+                return reply();
+            }
             if (action === 'associate') {
                 if (body.key !== base64(client) || !body.idKey) return fail(8);
                 keys.add(body.idKey);

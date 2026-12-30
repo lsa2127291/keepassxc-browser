@@ -57,6 +57,7 @@ function options(args) {
         const option = tail.shift();
         if (option === '--chrome' && mode !== 'verify' && !result.chrome) result.chrome = take();
         else if (option === '--desktop' && ['preflight', 'desktop'].includes(mode) && !result.bin) result.bin = take();
+        else if (option === '--legacy-cli' && mode === 'desktop' && !result.legacyCli) result.legacyCli = take();
         else if (option === '--upgrade' && ['preflight', 'desktop'].includes(mode) && !result.upgrade) result.upgrade = take();
         else if (option === '--official' && !result.official) {
             result.official = take();
@@ -67,6 +68,7 @@ function options(args) {
         else throw new Failure('usage');
     }
     need(mode !== 'desktop' || result.exclusive, 'dedicated-test-session-required');
+    need(!result.legacyCli || result.bin && result.upgrade, 'legacy-upgrade-only');
     return result;
 }
 
