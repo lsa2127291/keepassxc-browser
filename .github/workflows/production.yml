@@ -1,0 +1,128 @@
+name: Publish reviewed Chromium release
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: chromium-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'lsa2127291/keepassxc-browser' &&
+      github.repository_id == '1508547376' && github.actor_id == '8937941' &&
+      github.event.repository.fork && !github.event.repository.private &&
+      github.event.repository.default_branch == 'master' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      github.workflow_ref == 'lsa2127291/keepassxc-browser/.github/workflows/production.yml@refs/heads/master' &&
+      github.workflow_sha == github.sha && github.run_attempt == '1' &&
+      vars.RELEASE_COMMIT == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      zip: ${{ steps.gate.outputs.zip }}
+      record: ${{ steps.gate.outputs.record }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check reviewed workflow, merge and acceptance record
+        env:
+          WORKFLOW: ${{ vars.RELEASE_WORKFLOW_SHA256 }}
+          ACCEPTANCE: ${{ vars.RELEASE_ACCEPTANCE_SHA256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+          test "$(sha256sum .github/workflows/production.yml | cut -d' ' -f1)" = "$WORKFLOW"
+          test "$(sha256sum docs/M5-验收.md | cut -d' ' -f1)" = "$ACCEPTANCE"
+          grep -q '^| AC-040 | PASS |' docs/M5-验收.md
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the release controls and isolated test tools
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test .github/release/build.test.cjs m3/tests/*.test.cjs m5/*/tests/*.test.cjs
+      - name: Test and inspect the exact archive
+        id: gate
+        env:
+          RELEASE_COMMIT: ${{ vars.RELEASE_COMMIT }}
+          RELEASE_WORKFLOW_SHA256: ${{ vars.RELEASE_WORKFLOW_SHA256 }}
+          RELEASE_ACCEPTANCE_SHA256: ${{ vars.RELEASE_ACCEPTANCE_SHA256 }}
+        run: node .github/release/build.cjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: chromium-${{ github.sha }}
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    needs: build
+    if: needs.build.result == 'success' && github.run_attempt == '1' && vars.RELEASE_COMMIT == github.sha
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      ARCHIVE: keepassxc-browser_1.10.5.1_chromium.zip
+      TAG: custom-1.10.5.1-r1
+      ZIP_SHA: ${{ needs.build.outputs.zip }}
+      JSON_SHA: ${{ needs.build.outputs.record }}
+    steps:
+      - name: Check release approval after environment review
+        env:
+          APPROVED: ${{ vars.PRODUCTION_APPROVED_COMMIT }}
+        run: |
+          set -euo pipefail
+          test "$APPROVED" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Reconcile artifact bytes with the read-only build
+        run: |
+          set -euo pipefail
+          test "$(sha256sum "$ARCHIVE" | cut -d' ' -f1)" = "$ZIP_SHA"
+          test "$(sha256sum release.json | cut -d' ' -f1)" = "$JSON_SHA"
+          jq -e '.evidence.commit == env.GITHUB_SHA and .evidence.tag == env.TAG and .bundle.archiveSha256 == env.ZIP_SHA' release.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: attest
+        with:
+          subject-path: |
+            keepassxc-browser_1.10.5.1_chromium.zip
+            release.json
+          create-storage-record: false
+      - name: Verify provenance and publish the checked files once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" provenance.jsonl
+          for file in "$ARCHIVE" release.json; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --bundle provenance.jsonl \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --signer-digest "$GITHUB_SHA" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/production.yml" --deny-self-hosted-runners
+          done
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          test "$(git ls-remote --exit-code "$url" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+          refs="$(git ls-remote "$url" "refs/tags/$TAG")"
+          test -z "$refs"
+          printf '%s\n\n%s\n\n%s\n' '非官方 Chromium 定制版，基于 KeePassXC-Browser 1.10.5.1。仅供手动加载，需要独立本机消息入口和重新配对。' \
+            "Source commit: $GITHUB_SHA" "Chromium ZIP SHA-256: $ZIP_SHA" > notes.md
+          gh release create "$TAG" "$ARCHIVE" release.json provenance.jsonl --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'KeePassXC-Browser 定制版 1.10.5.1 r1' --notes-file notes.md --latest
