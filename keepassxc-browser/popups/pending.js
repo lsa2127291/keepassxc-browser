@@ -423,7 +423,16 @@
             clock.dataset.deadline = Math.min(...view.expires);
             header.append(clock);
             const [ text, label, action ] = labels[view.status] || labels.uncertain;
-            root.append(element('p', text));
+            if (view.status === 'checking' && (view.waiting || view.unknown)) {
+                if (view.waiting) {
+                    root.append(element('p', '等待 KeePassXC 确认，请先查看桌面弹窗。', 'notice'));
+                }
+                if (view.unknown) {
+                    root.append(element('p', '写入待核实。请先检查桌面弹窗，再核对。不会重复发送。', 'notice'));
+                }
+            } else {
+                root.append(element('p', text));
+            }
             if (action) {
                 root.append(button(label, () => request(action), true));
             }

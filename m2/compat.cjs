@@ -55,9 +55,11 @@ function prepare(tmp, proxy, upstream) {
     check(entries.every(e => e.isFile() || e.isDirectory()));
     const file = path.join(extension, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(file));
-    check(manifest.version === version && manifest.background.service_worker === 'background/background_service.js');
+    const worker = manifest.background.service_worker;
+    check(manifest.version === version);
     if (upstream) {
-        check(identity.upstream === '5edba08b02333664b4282f2230d01b7a5316f23b' &&
+        check(worker === 'background/background_service.js' &&
+            identity.upstream === '5edba08b02333664b4282f2230d01b7a5316f23b' &&
             manifest.name === 'KeePassXC-Browser' && !manifest.key && runtimeDigest(extension) === controlDigest);
     } else {
         check(isDeepStrictEqual(manifest, require('../dist/manifest_chromium.json')) &&
@@ -81,7 +83,7 @@ function prepare(tmp, proxy, upstream) {
     fs.mkdirSync(dir, { recursive: true });
     const native = { ...identity.nativeManifest(proxy), name, allowed_origins: [ 'chrome-extension://' + id + '/' ] };
     fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(native), { flag: 'wx', mode: 0o600 });
-    return { extension, profile, id, name };
+    return { extension, profile, id, name, worker };
 }
 
 function launch({ profile, extension }, { headless = true, scale } = {}) {
@@ -511,7 +513,7 @@ async function run(upstream) {
         const config = prepare(tmp, host.proxy, upstream);
         mark('launch');
         context = await launch(config);
-        const target = 'chrome-extension://' + config.id + '/background/background_service.js';
+        const target = 'chrome-extension://' + config.id + '/' + config.worker;
         const worker = context.serviceWorkers().find(w => w.url() === target) ||
             await context.waitForEvent('serviceworker', { predicate: w => w.url() === target, timeout: 10000 });
         mark('mock connection');

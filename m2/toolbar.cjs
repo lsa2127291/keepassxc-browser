@@ -133,7 +133,7 @@ class Run {
     async launch() {
         this.context = await launch(this.config, { headless: !this.observe, scale: this.scale });
         this.context.setDefaultTimeout(10000);
-        const target = 'chrome-extension://' + this.config.id + '/background/background_service.js';
+        const target = 'chrome-extension://' + this.config.id + '/' + this.config.worker;
         this.worker = this.context.serviceWorkers().find(w => w.url() === target) ||
             await this.context.waitForEvent('serviceworker', { predicate: w => w.url() === target });
         await this.eval(() => backgroundReady);

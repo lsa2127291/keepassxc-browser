@@ -16,7 +16,7 @@ const { generateKeyPairSync, sign, randomUUID } = require('node:crypto');
 const { id } = require('../../m1/identity.json');
 const { encode } = require('../../m3/release/contract.cjs');
 const { sha256, MAX_BYTES } = require('../../m3/release/archive.cjs');
-const { versioned } = require('../../m3/release/worker.cjs');
+const { canonical, versioned } = require('../../m3/release/worker.cjs');
 const { fixture, pack } = require('../integration/fixture.cjs');
 const activity = require('../engine/activity.cjs');
 const { transaction } = require('../engine/store.cjs');
@@ -41,6 +41,9 @@ function temp(t) {
 
 function issue(tmp, serial, { version = baseline.version, change, extra, variant = serial, script = 'base', wrapped = false } = {}) {
     const manifest = structuredClone(baseline);
+    // These fixtures have their own tiny worker. Never inherit the real
+    // package's content-addressed entry for a different set of scripts.
+    manifest.background.service_worker = canonical;
     manifest.version = manifest.version_name = version;
     change?.(manifest);
     const files = new Map();

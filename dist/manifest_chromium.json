@@ -31,7 +31,7 @@
         "open_in_tab": true
     },
     "background": {
-        "service_worker": "background/background_service.js"
+        "service_worker": "background/m4-start-1a8da9f98823e2165a8af6687cc328bfda4a0a619eeab3bf6176e05cefb88d3b.js"
     },
     "content_scripts": [
         {

@@ -17,7 +17,7 @@ const { validateHost } = require('../windows.cjs');
 const { releases, officialFiles, officialRelease } = require('../artifacts.cjs');
 const { ownedArguments, Chrome } = require('../chrome.cjs');
 const { configuration, settings } = require('../forms.cjs');
-const { Desktop, ini } = require('../desktop.cjs');
+const { Desktop, ini, cliFor } = require('../desktop.cjs');
 const { confirmed } = require('../journey.cjs');
 
 const root = fs.realpathSync.native(os.tmpdir());
@@ -41,6 +41,26 @@ function temp(t) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
 }
+
+test('legacy CLI substitution is opt-in, bound to the two known files and never follows the upgrade', t => {
+    const tmp = temp(t);
+    const [bin, legacyCli, upgrade] = ['legacy', 'standard', 'current'].map(name => {
+        const dir = path.join(tmp, name);
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'keepassxc-cli.exe'), name);
+        return dir;
+    });
+    fs.writeFileSync(path.join(bin, 'KeePassXC.exe'), 'wrong build');
+    const args = ['desktop', 'PC', tmp, pin, '--exclusive-lab', '--desktop', bin];
+    const other = ['--legacy-cli', legacyCli];
+    assert.throws(() => options([...args, ...other]), /legacy-upgrade-only/);
+    assert.throws(() => options(['browser', 'PC', tmp, pin, ...other]), /usage/);
+    const input = options([...args, '--upgrade', upgrade, ...other]);
+    assert.equal(input.legacyCli, legacyCli);
+    assert.throws(cliFor({ bin, input }, bin), /legacy-distribution-pair/);
+    assert.equal(cliFor({ bin, input }, upgrade)(), path.join(upgrade, 'keepassxc-cli.exe'));
+    assert.equal(cliFor({ bin, input: options(args) }, bin)(), path.join(bin, 'keepassxc-cli.exe'));
+});
 
 test('Windows modes require a known device, positional trusted digest and explicit desktop isolation', () => {
     const argv = ['desktop', 'PC', root, pin, '--desktop', root, '--upgrade', root,

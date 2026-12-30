@@ -94,6 +94,7 @@ function open(root) {
 }
 
 function create(root, state) {
+    if (process.platform === 'darwin') require('./mac-volume.cjs').bind(state);
     write(path.join(root, 'device.sqlite'), Buffer.alloc(0));
     const db = open(root);
     try {
@@ -105,14 +106,16 @@ function create(root, state) {
     syncDir(root);
 }
 
-function transaction(location, action, readOnly = false) {
+function access(location, action, readOnly, startup) {
     const root = device(location);
     const db = open(root);
     try {
         db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
         const original = db.prepare('SELECT state FROM device WHERE id=1').get().state;
         const state = JSON.parse(original);
-        check(state.schema === 1 && state.root === root && state.identity === identity(fs.statSync(root)), 'device');
+        check(state.schema === 1 && state.root === root, 'device');
+        if (startup && process.platform === 'darwin') require('./mac-volume.cjs').bind(state);
+        check(state.identity === identity(fs.statSync(root)), 'device');
         const result = action(state);
         check(!result?.then, 'async-transaction');
         const next = JSON.stringify(state);
@@ -125,4 +128,13 @@ function transaction(location, action, readOnly = false) {
     }
 }
 
-module.exports = { absolute, exists, identity, directory, device, syncDir, read, write, replace, create, transaction };
+function transaction(location, action, readOnly = false) {
+    return access(location, action, readOnly, false);
+}
+
+function startWatch(location) {
+    return access(location, state => !!state.repository, process.platform !== 'darwin', true);
+}
+
+module.exports = { absolute, exists, identity, directory, device, syncDir, read, write, replace, create, transaction,
+    startWatch };

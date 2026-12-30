@@ -48,7 +48,7 @@ class Element {
 function popup() {
     const root = new Element('section');
     root.root = true;
-    const p = { sent: [], events: {}, root, now: start, other: {} };
+    const p = { sent: [], events: {}, root, now: start, other: {}, clearToken: crypto.randomUUID() };
     const port = {
         postMessage(msg) { p.sent.push(structuredClone(msg)); },
         onMessage: { addListener(fn) { p.receive = fn; } },
@@ -88,7 +88,7 @@ function popup() {
     };
     p.show = (...rows) => p.receive({ event: 'view', status: 'ready', rows, count: rows.length,
         expires: rows.map(r => r.expiresAt), name: 'test database', fingerprint: 'a'.repeat(12),
-        multiple: rows.some(r => r.multiple), clearToken: 'current' });
+        multiple: rows.some(r => r.multiple), clearToken: p.clearToken });
     return p;
 }
 
@@ -125,7 +125,7 @@ test('AC-027/028 • recovery is first in all three official popups, exact count
     p.click('清空本模式');
     assert.equal(p.sent.length, 2);
     p.click('确认清空本模式');
-    assert.deepEqual(p.sent[2], { action: 'clear', token: 'current', checked: true });
+    assert.deepEqual(p.sent[2], { action: 'clear', token: p.clearToken, checked: true });
 });
 
 test('AC-028/030 • target choice is never preselected, changing it drops all prior checks, only trusted clicks write once', async () => {
@@ -227,6 +227,11 @@ test('AC-029 • lock, disconnection, expiry and page exit remove sensitive DOM,
 
 test('AC-030 • retry needs three positive actions, ambiguous or waiting writes allow no further send', async () => {
     const p = popup();
+    for (const phase of [ 'waiting', 'unknown' ]) {
+        await p.receive({ event: 'view', status: 'checking', count: 1, expires: [ start + 600000 ], [phase]: true });
+        assert.ok(p.root.textContent.includes(phase === 'waiting' ? '等待 KeePassXC 确认' : '写入待核实'));
+        assert.equal(p.root.querySelectorAll('article').length + p.root.querySelectorAll('button').length, 0);
+    }
     await p.show(row({ phase: 'failed', canCorrect: false }));
     assert.ok(p.root.textContent.includes('明确报告写入失败'));
     assert.ok(p.root.textContent.includes('我已核实注册成功'));
